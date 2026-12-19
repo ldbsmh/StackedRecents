@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stacked Recents</string>
+    <string name="module_desc">Stack every recent-task card, iOS style, for Pixel Launcher.</string>
+
+    <string-array name="xposed_scope">
+        <item>com.google.android.apps.nexuslauncher</item>
+    </string-array>
+</resources>

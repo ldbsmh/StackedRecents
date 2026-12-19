@@ -1,0 +1,17 @@
+# Build output
+build/
+*.apk
+*.apk.idsig
+
+# Signing material - never commit a private key
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Local SDK / IDE
+local.properties
+.idea/
+*.iml
+.gradle/
+.gradle-caches/

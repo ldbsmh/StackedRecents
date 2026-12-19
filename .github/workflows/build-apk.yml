@@ -1,0 +1,98 @@
+name: Build StackedRecents APK
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stackedrecents-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK platform and build tools
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Download Xposed API 82
+        run: |
+          mkdir -p "$RUNNER_TEMP/stackedrecents"
+          curl --fail --location --retry 3 \
+            https://maven.aliyun.com/repository/public/de/robv/android/xposed/api/82/api-82.jar \
+            --output "$RUNNER_TEMP/stackedrecents/api-82.jar"
+          test -s "$RUNNER_TEMP/stackedrecents/api-82.jar"
+
+      - name: Run pure Java tests
+        run: |
+          mkdir -p build/test-classes
+          javac -d build/test-classes \
+            src/com/arkui/stackedrecents/StackPose.java \
+            src/com/arkui/stackedrecents/CardSettle.java \
+            src/com/arkui/stackedrecents/StackOrientation.java \
+            src/com/arkui/stackedrecents/TaskDrawingOrder.java \
+            test/com/arkui/stackedrecents/*.java
+          java -cp build/test-classes com.arkui.stackedrecents.GeometryTest
+          java -cp build/test-classes com.arkui.stackedrecents.SettleTest
+          java -cp build/test-classes com.arkui.stackedrecents.OrientationTest
+          java -cp build/test-classes com.arkui.stackedrecents.DrawingOrderTest
+
+      - name: Restore stable test signing key (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.STACKEDRECENTS_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > keystore.jks
+            test -s keystore.jks
+          else
+            echo "No stable test key configured; build.sh will generate a temporary key."
+          fi
+
+      - name: Build signed APK
+        run: |
+          sudo mkdir -p /usr/lib/jvm
+          if [ ! -e /usr/lib/jvm/java-17-openjdk ]; then
+            sudo ln -s "$JAVA_HOME" /usr/lib/jvm/java-17-openjdk
+          fi
+          export BT="$ANDROID_HOME/build-tools/36.0.0"
+          export AJ="$ANDROID_HOME/platforms/android-36/android.jar"
+          export XPOSED_JAR="$RUNNER_TEMP/stackedrecents/api-82.jar"
+          sh ./build.sh
+          "$BT/apksigner" verify --verbose StackedRecents.apk
+          sha256sum StackedRecents.apk | tee StackedRecents.apk.sha256
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StackedRecents-apk-${{ github.run_number }}
+          path: |
+            StackedRecents.apk
+            StackedRecents.apk.sha256
+          if-no-files-found: error
+          retention-days: 30

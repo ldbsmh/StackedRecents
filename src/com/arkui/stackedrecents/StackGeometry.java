@@ -1,0 +1,846 @@
+/*
+ * Stacked Recents for Pixel Launcher
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Port of the ArkUI Launcher3 stacked-recents layout to AOSP / Pixel Launcher via LSPosed.
+ *
+ * The ArkUI patch edits RecentsView.java and TaskView.kt directly. This module cannot add fields
+ * to compiled classes, so it composes the same geometry from outside:
+ *
+ *   ArkUI                                        here
+ *   -------------------------------------------  ------------------------------------------
+ *   RecentsView.updateStackedTaskTransforms()    update()          (after updateCurveProperties)
+ *   RecentsView.updateStackedTaskTransform()     StackPose.compute()
+ *   TaskView.setStackTransform(s, tx, a)         POSE map keyed by TaskView
+ *   applyScale(): ... * stackScale               after applyScale():   scaleX *= pose.scale
+ *   applyTranslationX/Y(): ... + stackTranslation  after the primary-axis apply method
+ *   Alpha.Stack channel in MultiValueAlpha       after MultiValueAlpha.apply(): alpha *= pose.alpha
+ *   getChildDrawingOrder() override              ViewGroup.getChildDrawingOrder() hook
+ *
+ * Difference from upstream: the 3-card depth limit is removed, so all tasks stack.
+ */
+package com.arkui.stackedrecents;
+
+import android.content.Context;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedHelpers;
+
+public final class StackGeometry {
+    /** Settings.System keys, readable without any permission. */
+    public static final String KEY_ENABLED = "launcher_stack_recents";
+    public static final String KEY_SPACING = "launcher_stack_spacing";       // percent
+    public static final String KEY_SCALE_STEP = "launcher_stack_scale_step"; // permille
+    /** Per-TaskView pose: {scale, primaryTranslation, alpha, axisCode}. */
+    private static final Map<View, float[]> POSE = new WeakHashMap<>();
+    /** Pose last pushed into the view, so an unchanged frame skips the reflective re-apply. */
+    private static final Map<View, float[]> APPLIED = new WeakHashMap<>();
+    /** Per-card jump absorber; see CardSettle for why it is needed. */
+    private static final Map<View, CardSettle> SETTLE = new WeakHashMap<>();
+    /** One pending animation callback per RecentsView while a card residual is decaying. */
+    private static final Map<View, Runnable> SETTLE_FRAMES = new WeakHashMap<>();
+    /** Drawing map rebuilt from update/layout, not allocated for every drawing slot. */
+    private static final Map<ViewGroup, int[]> DRAW_ORDER_CACHE = new WeakHashMap<>();
+    private static final Map<ViewGroup, Long> DRAW_ORDER_CHILD_SIGNATURES = new WeakHashMap<>();
+
+    private static float sSpacing = 0.28f;
+    private static float sScaleStep = 0.025f;
+    private static boolean sEnabled = true;
+    private static long sLastPrefRead;
+
+    private static Class<?> sRecentsViewClass;
+    private static Class<?> sTaskViewClass;
+    private static Method mGetPageSpacing;
+    private static Method mIsPageScrollsInitialized;
+    private static Method mGetPagedOrientationHandler;
+    private static Method mShowAsGrid;
+    private static Method mIsSplitSelectionActive;
+    private static Method mGetNextPage;
+    private static Field fFullscreenProgress;
+    private static Field fGridProgress;
+    private static Field fTaskModalness;
+    private static Field fIsRtl;
+
+    private StackGeometry() {}
+
+    // ------------------------------------------------------------------ setup
+
+    static void install(ClassLoader cl) throws Throwable {
+        sRecentsViewClass = XposedHelpers.findClass(
+                "com.android.quickstep.views.RecentsView", cl);
+        sTaskViewClass = XposedHelpers.findClass("com.android.quickstep.views.TaskView", cl);
+
+        Class<?> pagedView = XposedHelpers.findClass("com.android.launcher3.PagedView", cl);
+        mGetPageSpacing = pagedView.getMethod("getPageSpacing");
+        mIsPageScrollsInitialized = pagedView.getMethod("isPageScrollsInitialized");
+        fIsRtl = XposedHelpers.findFieldIfExists(pagedView, "mIsRtl");
+
+        mGetPagedOrientationHandler = sRecentsViewClass.getMethod("getPagedOrientationHandler");
+        mShowAsGrid = sRecentsViewClass.getMethod("showAsGrid");
+        mIsSplitSelectionActive = sRecentsViewClass.getMethod("isSplitSelectionActive");
+        mGetNextPage = sRecentsViewClass.getMethod("getNextPage");
+
+        fFullscreenProgress = XposedHelpers.findField(sRecentsViewClass, "mFullscreenProgress");
+        fGridProgress = XposedHelpers.findField(sRecentsViewClass, "mGridProgress");
+        fTaskModalness = XposedHelpers.findField(sRecentsViewClass, "mTaskModalness");
+
+
+        // Launch alignment is an enhancement, not a prerequisite for the stack itself. A
+        // framework/Launcher signature change here must not disable the core recents hooks.
+        HookTransactions.Transaction launchTransaction = HookTransactions.begin("LAUNCH_ALIGN");
+        try {
+            LaunchAlign.install(cl);
+            launchTransaction.commit();
+        } catch (Throwable t) {
+            launchTransaction.rollback();
+        }
+        Throwable firstCoreFailure = null;
+        firstCoreFailure = installHookGroup("RECENTS_VIEW", firstCoreFailure,
+                new HookInstaller() { public void install() throws Throwable { hookRecentsView(); } });
+        firstCoreFailure = installHookGroup("TASK_VIEW", firstCoreFailure,
+                new HookInstaller() { public void install() throws Throwable { hookTaskView(); } });
+        firstCoreFailure = installHookGroup("MULTI_VALUE_ALPHA", firstCoreFailure,
+                new HookInstaller() { public void install() throws Throwable { hookMultiValueAlpha(cl); } });
+        firstCoreFailure = installHookGroup("TASK_VISIBILITY", firstCoreFailure,
+                new HookInstaller() { public void install() throws Throwable { hookTaskVisibility(); } });
+        firstCoreFailure = installHookGroup("DRAW_ORDER", firstCoreFailure,
+                new HookInstaller() { public void install() throws Throwable { hookDrawingOrder(); } });
+
+        // Optional tweaks ported from PixelLauncherEnhanced (hide screenshot button / disable
+        // selection). They are best-effort: a failure here must not disable the stack.
+        try {
+            RecentsExtras.install(cl);
+        } catch (Throwable ignored) {
+        }
+
+        if (firstCoreFailure != null) {
+            HookTransactions.unhookAllCommitted();
+            throw firstCoreFailure;
+        }
+    }
+
+    private interface HookInstaller { void install() throws Throwable; }
+
+    /** Try every independent hook group so one missing optional signature is diagnosable. */
+    private static Throwable installHookGroup(String name, Throwable firstFailure,
+            HookInstaller installer) {
+        HookTransactions.Transaction transaction = HookTransactions.begin(name);
+        try {
+            installer.install();
+            transaction.commit();
+        } catch (Throwable t) {
+            transaction.rollback();
+            if (firstFailure == null) firstFailure = t;
+        }
+        return firstFailure;
+    }
+
+    // ------------------------------------------------------- RecentsView hooks
+
+    private static void hookRecentsView() throws Throwable {
+        // updateCurveProperties() is the per-scroll / per-frame entry point here, the same place
+        // the ArkUI patch calls updateStackedTaskTransforms() from.
+        HookTransactions.findAndHookMethod(sRecentsViewClass, "updateCurveProperties",
+                new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        update((View) p.thisObject);
+                    }
+                });
+
+        for (String name : new String[] {"setFullscreenProgress", "setGridProgress",
+                "setTaskModalness"}) {
+            HookTransactions.findAndHookMethod(sRecentsViewClass, name, float.class,
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            update((View) p.thisObject);
+                        }
+                    });
+        }
+
+        HookTransactions.findAndHookMethod(sRecentsViewClass, "onAttachedToWindow",
+                new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        View v = (View) p.thisObject;
+                        ensureDrawingOrderEnabled(v);
+                        readPrefs(v.getContext(), true);
+                        update(v);
+                    }
+                });
+
+        HookTransactions.findAndHookMethod(sRecentsViewClass, "onLayout", boolean.class, int.class,
+                int.class, int.class, int.class, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        View v = (View) p.thisObject;
+                        // A cold system boot can attach RecentsView before this module is
+                        // injected, in which case onAttachedToWindow already ran and its hook
+                        // never fires for that instance. Re-assert the flag on every layout: it is
+                        // a cheap, idempotent group-flag write, and without it the framework draws
+                        // children in plain index order and the stack looks inverted.
+                        ensureDrawingOrderEnabled(v);
+                        update(v);
+                    }
+                });
+    }
+
+    // ---------------------------------------------------------- TaskView hooks
+
+    private static void hookTaskView() throws Throwable {
+        // Compose on top of whatever TaskView computed instead of replacing it, so dismissal,
+        // grid, fullscreen and split transforms keep working.
+        HookTransactions.findAndHookMethod(sTaskViewClass, "applyScale", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                View v = (View) p.thisObject;
+                float nativeX = v.getScaleX();
+                float nativeY = v.getScaleY();
+                float[] pose = POSE.get(v);
+                /*
+                 * Drop a pose whose view has left the RecentsView.
+                 *
+                 * update() walks the pager's children, so a TaskView that was detached before it
+                 * could be visited keeps its last pose forever: indexOfChild() returns -1 and no
+                 * later update clears it. The value is then reapplied the moment the Launcher
+                 * recycles the view, which is how a card ended up at scale 0.40 while its native
+                 * scale was 1.0. Detach the pose here instead.
+                 */
+                if (pose != null && !isInRecents(v)) {
+                    POSE.remove(v);
+                    APPLIED.remove(v);
+                    SETTLE.remove(v);
+                    pose = null;
+                }
+                if (pose != null) {
+                    // applyScale() assigns scaleX/Y absolutely, so compose exactly once.
+                    v.setScaleX(nativeX * pose[0]);
+                    v.setScaleY(nativeY * pose[0]);
+                }
+            }
+        });
+
+        hookPrimaryTranslation("applyTranslationX", StackOrientation.AXIS_X);
+        hookPrimaryTranslation("applyTranslationY", StackOrientation.AXIS_Y);
+
+        HookTransactions.findAndHookMethod(sTaskViewClass, "dispatchTouchEvent", MotionEvent.class,
+                new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        float[] pose = POSE.get(p.thisObject);
+                        if (pose != null && pose[2] <= 0f) p.setResult(false);
+                    }
+                });
+    }
+
+    private static void hookPrimaryTranslation(String methodName, int axis) throws Throwable {
+        HookTransactions.findAndHookMethod(sTaskViewClass, methodName, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                View v = (View) p.thisObject;
+                float[] pose = POSE.get(v);
+                float nativeX = v.getTranslationX();
+                float nativeY = v.getTranslationY();
+                boolean composed = pose != null && (int) pose[3] == axis;
+                if (composed) {
+                    if (axis == StackOrientation.AXIS_X) {
+                        v.setTranslationX(nativeX + pose[1]);
+                    } else {
+                        v.setTranslationY(nativeY + pose[1]);
+                    }
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------- alpha composition
+
+    /**
+     * MultiValueAlpha.apply() ends in View.setAlpha(), which assigns absolutely. Multiplying after
+     * that call lands the factor exactly once; pre-multiplying would be overwritten by the write.
+     */
+    private static void hookMultiValueAlpha(ClassLoader cl) throws Throwable {
+        Class<?> mva = XposedHelpers.findClass("com.android.launcher3.util.MultiValueAlpha", cl);
+        HookTransactions.findAndHookMethod(mva, "apply", float.class, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                Object target = XposedHelpers.getObjectField(p.thisObject, "mTarget");
+                if (!(target instanceof View)) return;
+                View v = (View) target;
+                float nativeAlpha = v.getAlpha();
+                float[] pose = POSE.get(target);
+                if (pose != null && pose[2] < 1f) v.setAlpha(nativeAlpha * pose[2]);
+            }
+        });
+    }
+
+    // ------------------------------------------------------ thumbnail loading
+
+    /**
+     * Pixel only treats the centre card and its immediate neighbours as visible, so
+     * loadVisibleTaskData() would skip every card the stack reveals beyond that and they would
+     * render empty. Widen the window to the whole list while the stack is active.
+     */
+    private static void hookTaskVisibility() throws Throwable {
+        HookTransactions.findAndHookMethod(sRecentsViewClass, "isTaskViewVisible", sTaskViewClass,
+                new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        try {
+                            if (!sStackActive) return;
+                            View rv = (View) p.thisObject;
+                            View task = (View) p.args[0];
+                            if (task.getParent() != rv) return;
+                            // Everything at or after the centre card participates in the stack.
+                            int distance = ((ViewGroup) rv).indexOfChild(task) - nextPage(rv);
+                            p.setResult(distance >= -1);
+                        } catch (Throwable ignored) {
+                            // Fall through to the original implementation.
+                        }
+                    }
+                });
+    }
+
+    private static int nextPage(View recents) {
+        try {
+            Object v = mGetNextPage.invoke(recents);
+            return v instanceof Integer ? (Integer) v : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ------------------------------------------------ deterministic drawing order
+
+    /**
+     * Keep non-TaskView children in their original drawing slots, but draw TaskViews in
+     * increasing child-index order. In Launcher RecentsView, increasing page-child index is the
+     * page sequence used by nextPage()/isTaskViewVisible(); therefore a later page is submitted
+     * later and is painted above an earlier page. Do not reverse the whole ViewGroup: that also
+     * reverses controls/placeholders and makes the result dependent on insertion timing.
+     */
+    private static void hookDrawingOrder() throws Throwable {
+        HookTransactions.hookAllMethods(ViewGroup.class, "getChildDrawingOrder",
+                new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        final Class<?> rv = sRecentsViewClass;
+                        if (rv == null || !rv.isInstance(p.thisObject) || !sStackActive) return;
+                        try {
+                            ViewGroup parent = (ViewGroup) p.thisObject;
+                            int childCount = (Integer) p.args[0];
+                            int drawingPosition = (Integer) p.args[1];
+                            if (childCount <= 1 || drawingPosition < 0
+                                    || drawingPosition >= childCount
+                                    || childCount != parent.getChildCount()) return;
+
+                            int[] order = DRAW_ORDER_CACHE.get(parent);
+                            if (order == null || order.length != childCount) {
+                                order = buildTaskDrawingOrder(parent, childCount);
+                                DRAW_ORDER_CACHE.put(parent, order);
+                                                    }
+                            int mapped = order[drawingPosition];
+                            if (mapped >= 0 && mapped < childCount) p.setResult(mapped);
+                        } catch (Throwable t) {
+                        }
+                    }
+                });
+    }
+
+    /**
+     * Mapping is indexed by drawing position and contains the actual child index to draw.
+     * Task slots are replaced by TaskView child indexes in ascending order. Non-task slots stay
+     * untouched, so buttons and placeholders are not accidentally promoted/demoted as cards.
+     */
+    /**
+     * Draw order that reverses the TaskViews while leaving every other child in place.
+     *
+     * The task slots are collected in child order and then filled back to front, so the last
+     * TaskView is drawn first and the first TaskView is drawn last - i.e. the newer card covers
+     * the older one, which is what the ArkUI tree gets from `childCount - drawingPosition - 1`.
+     * ClearAllButton / AddDesktopButton keep their own slot so reversing the stack cannot move
+     * Launcher chrome underneath or on top of the cards.
+     */
+    private static void refreshDrawingOrderCache(ViewGroup parent) {
+        int count = parent.getChildCount();
+        long signature = 0xcbf29ce484222325L;
+        for (int i = 0; i < count; i++) {
+            signature ^= System.identityHashCode(parent.getChildAt(i));
+            signature *= 0x100000001b3L;
+        }
+        Long previous = DRAW_ORDER_CHILD_SIGNATURES.get(parent);
+        if (previous != null && previous.longValue() == signature
+                && DRAW_ORDER_CACHE.containsKey(parent)) return;
+        int[] order = buildTaskDrawingOrder(parent, count);
+        DRAW_ORDER_CACHE.put(parent, order);
+        DRAW_ORDER_CHILD_SIGNATURES.put(parent, signature);
+    }
+
+    private static int[] buildTaskDrawingOrder(ViewGroup parent, int childCount) {
+        boolean[] taskMask = new boolean[childCount];
+        for (int i = 0; i < childCount; i++) {
+            taskMask[i] = isTaskView(parent.getChildAt(i));
+        }
+        return TaskDrawingOrder.build(taskMask);
+    }
+
+
+
+    /** Enable custom child drawing order, idempotently and without re-allocating. */
+    private static void ensureDrawingOrderEnabled(View recents) {
+        if (!(recents instanceof ViewGroup)) return;
+        ViewGroup group = (ViewGroup) recents;
+        try {
+            if (sDrawingOrderEnabled == null) {
+                sDrawingOrderEnabled = ViewGroup.class.getDeclaredMethod(
+                        "isChildrenDrawingOrderEnabled");
+                sDrawingOrderEnabled.setAccessible(true);
+            }
+            if (Boolean.TRUE.equals(sDrawingOrderEnabled.invoke(group))) return;
+        } catch (Throwable ignored) {
+            // Fall through and just call the setter.
+        }
+        try {
+            XposedHelpers.callMethod(group, "setChildrenDrawingOrderEnabled", true);
+        } catch (Throwable ignored) {
+            // Nothing to fall back to: the stack still renders, just in plain child order.
+        }
+    }
+
+    private static Method sDrawingOrderEnabled;
+
+
+
+    // ------------------------------------------------------------- preference
+
+    private static void readPrefs(Context ctx, boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - sLastPrefRead < 1000L) return;
+        sLastPrefRead = now;
+        try {
+            sEnabled = Settings.System.getInt(ctx.getContentResolver(), KEY_ENABLED, 1) != 0;
+            int spacing = Settings.System.getInt(ctx.getContentResolver(), KEY_SPACING, 28);
+            int scaleStep = Settings.System.getInt(
+                    ctx.getContentResolver(), KEY_SCALE_STEP, 25);
+            sSpacing = bound(spacing / 100f, 0.05f, 0.80f);
+            sScaleStep = bound(scaleStep / 1000f, 0.001f, 0.10f);
+        } catch (Throwable t) {
+            sEnabled = true;
+        }
+        // Optional PLE-derived tweaks (screenshot button / selection). Read on the same 1 s
+        // cadence; cheap (two Settings reads, no view work unless a state change is needed).
+        RecentsExtras.readPrefs(ctx);
+    }
+
+    // ---------------------------------------------------------------- geometry
+
+    /** Port of RecentsView.updateStackedTaskTransforms(). */
+    private static void update(View recents) {
+        if (!(recents instanceof ViewGroup)) return;
+        ViewGroup group = (ViewGroup) recents;
+
+        try {
+            readPrefs(recents.getContext(), false);
+            // Rebuild once in the update/layout path. getChildDrawingOrder() then performs only
+            // an array lookup for each drawing slot.
+            DRAW_ORDER_CACHE.put(group, buildTaskDrawingOrder(group, group.getChildCount()));
+
+            boolean active = sEnabled && isEligible(recents);
+            boolean wasActive = sStackActive;
+            sStackActive = active;
+            if (active != wasActive) {
+            }
+
+            final StackOrientation orientation = orientationFor(recents);
+            final int scroll = primaryScroll(recents, orientation);
+
+            /*
+             * Reject a scroll offset that cannot belong to this layout.
+             *
+             * When the axis changes, the pager keeps the old axis' offset for a frame or two:
+             * leaving landscape leaves scrollX at the landscape scrollY value (measured: 23212
+             * for a portrait list whose whole content is ~10563). Every card then reports a huge
+             * negative offset and the stack explodes. Wait for the value to become plausible
+             * instead of computing from it.
+             */
+            if (!scrollPlausible(group, orientation, scroll)) {
+                return;
+            }
+
+            final float amount = active ? amount(recents) : 0f;
+            boolean changed = false;
+            boolean needsSettleFrame = false;
+            final boolean flinging = isFlinging(recents);
+            java.util.Set<Integer> live = new java.util.HashSet<>();
+
+            // Children are pages, so the child index is what getScrollForPage() expects.
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (!isTaskView(child)) continue;
+                int[] ids = taskIds(child);
+                if (ids != null) {
+                    for (int id : ids) live.add(id);
+                }
+                boolean poseChanged = applyPose(child, i, scroll, amount, flinging, orientation);
+                if (poseChanged) {
+                    changed = true;
+                }
+                CardSettle cardSettle = SETTLE.get(child);
+                if (cardSettle != null && cardSettle.isSettling()) needsSettleFrame = true;
+            }
+            // A task can disappear with its TaskView recycled, which never reaches clearPose().
+            LaunchAlign.retainAll(live);
+            if (changed) group.invalidate();
+            if (needsSettleFrame) scheduleSettleFrame(recents);
+            else cancelSettleFrame(recents);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void scheduleSettleFrame(final View recents) {
+        if (SETTLE_FRAMES.containsKey(recents)) return;
+        Runnable frame = new Runnable() {
+            @Override public void run() {
+                SETTLE_FRAMES.remove(recents);
+                if (recents.getWindowToken() != null) update(recents);
+            }
+        };
+        SETTLE_FRAMES.put(recents, frame);
+        recents.postOnAnimation(frame);
+    }
+
+    private static void cancelSettleFrame(View recents) {
+        if (recents instanceof ViewGroup) {
+            DRAW_ORDER_CACHE.remove((ViewGroup) recents);
+            DRAW_ORDER_CHILD_SIGNATURES.remove((ViewGroup) recents);
+        }
+        Runnable frame = SETTLE_FRAMES.remove(recents);
+        if (frame != null) recents.removeCallbacks(frame);
+    }
+
+    private static boolean sStackActive;
+
+    /**
+     * True when {@code scroll} lies within the range the laid-out pages actually occupy.
+     *
+     * Tolerance is one page, because the pager legitimately over-scrolls by up to a page at the
+     * ends. Anything further out is a stale offset from the other axis.
+     */
+    private static boolean scrollPlausible(ViewGroup group, StackOrientation orientation,
+            int scroll) {
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        int pages = 0;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (!isTaskView(child) || child.getWidth() == 0) continue;
+            int start = (int) orientation.primaryStart(child.getLeft(), child.getTop());
+            min = Math.min(min, start);
+            max = Math.max(max, start);
+            pages++;
+        }
+        if (pages < 2) return true;                 // nothing to validate against
+
+        // Spacing between consecutive pages, derived from the laid-out positions themselves so
+        // this works for any primary size and does not depend on getPageSpacing().
+        int page = Math.max(1, Math.abs(max - min) / Math.max(1, pages - 1));
+        return scroll >= min - page && scroll <= max + page;
+    }
+    /** Consecutive frames where the primary axis could not be measured; see applyPose(). */
+    private static int sDirectionMisses;
+    /** Roughly two seconds of frames; enough for a rotation to settle, short enough to recover. */
+    private static final int DIRECTION_MISS_LIMIT = 120;
+    /** Last orientation log line, so the state is reported once instead of every frame. */
+    private static String sLastOrientationLog;
+
+
+    /** Same gating as the ArkUI patch, with the DeviceProfile tablet check replaced. */
+    private static boolean isEligible(View recents) throws Throwable {
+        if ((boolean) mShowAsGrid.invoke(recents)) return false;
+        if ((boolean) mIsSplitSelectionActive.invoke(recents)) return false;
+
+        Configuration c = recents.getResources().getConfiguration();
+        if (c.smallestScreenWidthDp >= 600) return false;   // tablet: preserve the original exclusion
+
+        StackOrientation orientation = orientationFor(recents);
+        if (orientation == null) return false;              // unknown handler: fail closed
+
+        /*
+         * Trust the handler; do not gate on Configuration.orientation.
+         *
+         * A native-landscape app rotates the display but the Launcher process keeps its portrait
+         * Configuration, so `matchesConfiguration` is false for the whole session in landscape.
+         * Gating on it left only the 500 ms grace window, which resets on every handler change -
+         * that made the stack flicker off in landscape. The handler already names the axis the
+         * pager is actually built on, so it is the only reliable signal here.
+         */
+        return true;
+    }
+
+
+    private static StackOrientation orientationFor(View recents) {
+        try {
+            Object handler = mGetPagedOrientationHandler.invoke(recents);
+            return handler == null ? null
+                    : StackOrientation.fromHandlerClassName(handler.getClass().getName());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Port of getStackedTaskTransformAmount(): (1 - fullscreen) * (1 - grid) * (1 - modal). */
+    private static float amount(View recents) throws Throwable {
+        float fullscreen = (float) fFullscreenProgress.get(recents);
+        float grid = (float) fGridProgress.get(recents);
+        float modal = (float) fTaskModalness.get(recents);
+        return (1f - bound(fullscreen, 0f, 1f)) * (1f - grid) * (1f - modal);
+    }
+
+    /** Port of updateStackedTaskTransform(). Returns true when the pose changed. */
+    private static boolean applyPose(View task, int index, int scroll, float amount,
+            boolean flinging, StackOrientation orientation) throws Throwable {
+        if (amount == 0f || orientation == null
+                || orientation.primarySize(task.getWidth(), task.getHeight()) <= 0f
+                || !(boolean) mIsPageScrollsInitialized.invoke(task.getParent())) {
+            return clearPose(task);
+        }
+
+        ViewGroup parent = (ViewGroup) task.getParent();
+        int pageSpacing = (int) mGetPageSpacing.invoke(parent);
+        // Use the actual page-scroll progression for this handler/layout. This handles RTL and
+        // both landscape rotations without confusing dismiss-gesture direction with page order.
+        float direction = pageDirection(parent, index, orientation);
+        /*
+         * direction == 0 means the children are not laid out on the primary axis yet - every
+         * getTop() reads the same value, typically in the frames right after a rotation. Leave
+         * the cards alone for this frame: computing a pose from identical offsets is meaningless,
+         * and clearing it instead would make the stack flicker until the layout settles.
+         */
+        if (direction == 0f) {
+            // Bounded wait: if the axis never becomes measurable the cards would otherwise keep a
+            // stale pose forever. After a few seconds fall back to the native layout.
+            int misses = sDirectionMisses + 1;
+            sDirectionMisses = misses;
+            if (misses > DIRECTION_MISS_LIMIT) {
+                sDirectionMisses = 0;
+                return clearPose(task);
+            }
+            return false;
+        }
+        sDirectionMisses = 0;
+        // Reflow is expressed in carousel pages; keeping the dismissal offset in the same space
+        // stops cards from drifting by a whole page.
+        float dismiss = dismissTranslation(task);
+
+        // Offset on the same axis as the scroll value, taken from the laid-out child position.
+        float natural = orientation.primaryStart(task.getLeft(), task.getTop()) + dismiss - scroll;
+        float offset = natural;
+
+        // Absorb layout jumps before they reach the geometry. Without this a card sitting on a
+        // geometry boundary flips between two poses every frame while the carousel settles.
+        CardSettle settle = SETTLE.get(task);
+        if (settle == null) {
+            settle = new CardSettle();
+            SETTLE.put(task, settle);
+        }
+        float primarySize = orientation.primarySize(task.getWidth(), task.getHeight());
+        settle.update(natural, offset, primarySize + pageSpacing, flinging,
+                SystemClock.uptimeMillis());
+        // Do not add distanceResidual here: natural and offset are currently the same signal.
+        // CardSettle's correction is applied exactly once after geometry below.
+
+        float[] pose = StackPose.compute(primarySize, pageSpacing, offset, direction, amount,
+                sSpacing, sScaleStep);
+        // CardSettle documents this as a final-translation correction. Apply it after the
+        // geometric pose so position jumps are actually absorbed in the rendered view.
+        StackPose.applyPositionResidual(pose, settle.positionResidual());
+
+        boolean axisSwitched = false;
+        float[] current = POSE.get(task);
+        if (current != null && (int) current[3] != orientation.axis()) {
+            /*
+             * Axis changed since the last pose. The offset the previous axis wrote is still on the
+             * view: applyTranslationX() only rewrites translationX, so a landscape pose would
+             * leave translationY behind and shift the card vertically in portrait. Clear both
+             * axes from native values before applying the new pose.
+             */
+            POSE.remove(task);
+            APPLIED.remove(task);
+            XposedHelpers.callMethod(task, "applyTranslationX");
+            XposedHelpers.callMethod(task, "applyTranslationY");
+            current = null;
+            axisSwitched = true;
+        }
+        if (current == null) {
+            current = new float[] {1f, 0f, 1f, orientation.axis()};
+            POSE.put(task, current);
+        }
+        float[] applied = APPLIED.get(task);
+        boolean changed = axisSwitched || applied == null
+                || applied[0] != pose[0] || applied[1] != pose[1] || applied[2] != pose[2]
+                || applied[3] != orientation.axis();
+        current[0] = pose[0];
+        current[1] = pose[1];
+        current[2] = pose[2];
+        current[3] = orientation.axis();
+        // TaskView instances are recycled. Refresh task-id publication even when the visual pose
+        // is unchanged, otherwise a newly assigned task can inherit no launch-origin mapping.
+        publishToLaunch(task, pose[0], pose[1], orientation.axis());
+        if (!changed) return false;
+
+        APPLIED.put(task, new float[] {pose[0], pose[1], pose[2], orientation.axis()});
+
+        // Re-run the matching native apply method so the pose lands in the current axis.
+        XposedHelpers.callMethod(task, "applyScale");
+        XposedHelpers.callMethod(task, orientation.axis() == StackOrientation.AXIS_X
+                ? "applyTranslationX" : "applyTranslationY");
+        return true;
+    }
+
+    private static boolean clearPose(View task) {
+        APPLIED.remove(task);
+        CardSettle settle = SETTLE.remove(task);
+        if (settle != null) settle.reset();
+        unpublishFromLaunch(task);
+        if (POSE.remove(task) == null) return false;
+        XposedHelpers.callMethod(task, "applyScale");
+        // POSE is already removed, so both methods restore only their native values. This also
+        // prevents stale translation when a TaskView is reused after a rotation.
+        XposedHelpers.callMethod(task, "applyTranslationX");
+        XposedHelpers.callMethod(task, "applyTranslationY");
+        return true;
+    }
+
+    /** Hand the card's pose to the launch simulator, keyed by every task id it holds. */
+    private static void publishToLaunch(View task, float scale, float primaryTranslation, int axis) {
+        int[] ids = taskIds(task);
+        if (ids == null) return;
+        for (int id : ids) LaunchAlign.publish(id, scale, primaryTranslation, axis);
+    }
+
+    private static void unpublishFromLaunch(View task) {
+        int[] ids = taskIds(task);
+        if (ids == null) return;
+        for (int id : ids) LaunchAlign.clear(id);
+    }
+
+    private static int[] taskIds(View task) {
+        try {
+            Object v = XposedHelpers.callMethod(task, "getTaskIds");
+            return v instanceof int[] ? (int[]) v : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * True while the pager is still scrolling. Real motion must not be absorbed as a jump, so the
+     * settle logic is disabled in that case.
+     */
+    private static boolean isFlinging(View recents) {
+        try {
+            Object scroller = XposedHelpers.getObjectField(recents, "mScroller");
+            if (scroller == null) return false;
+            Object finished = XposedHelpers.callMethod(scroller, "isFinished");
+            return Boolean.FALSE.equals(finished);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static float dismissTranslation(View task) {
+        try {
+            Object prop = XposedHelpers.callMethod(task, "getPrimaryDismissTranslationProperty");
+            Object value = XposedHelpers.callMethod(prop, "get", task);
+            return value instanceof Float ? (Float) value : 0f;
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
+    /**
+     * Sign that turns a primary-axis offset into "how many pages behind the front card".
+     *
+     * The offset is already a real laid-out distance, so this only has to answer which way the
+     * index grows on screen. It is read from the children themselves, never from RTL or the
+     * handler: those describe intent, while getLeft()/getTop() describe what actually happened.
+     *
+     * A whole-page fallback would flip the stack the moment the children are not laid out yet
+     * (all starts equal), which is exactly what made the layout look mirrored after a restart.
+     * Instead the search widens to any pair of children that differ, and only when no pair differs
+     * at all does it give up and leave the cards unstacked.
+     */
+    private static float pageDirection(ViewGroup parent, int index,
+            StackOrientation orientation) {
+        try {
+            // A RecentsView child is not necessarily a TaskView: ClearAllButton and
+            // AddDesktopButton sit in the same child list. Their getLeft() is 0, so comparing
+            // against one produced a sign that happened to look right only while the special
+            // child was at the far end. Compare TaskViews only.
+            View self = parent.getChildAt(index);
+            if (!isTaskView(self)) return 0f;
+            int here = primaryStartOf(parent, index, orientation);
+
+            int count = parent.getChildCount();
+            // Nearest TaskView neighbours first, then widen: a page added during a load may not
+            // be measured yet, and only laid-out cards carry a meaningful start.
+            for (int step = 1; step < count; step++) {
+                int ahead = index + step;
+                if (ahead < count && isTaskView(parent.getChildAt(ahead))) {
+                    int other = primaryStartOf(parent, ahead, orientation);
+                    if (other != here) return other > here ? 1f : -1f;
+                }
+                int behind = index - step;
+                if (behind >= 0 && isTaskView(parent.getChildAt(behind))) {
+                    int other = primaryStartOf(parent, behind, orientation);
+                    if (other != here) return other > here ? -1f : 1f;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall through: without a measurable pair the cards simply do not stack.
+        }
+        return 0f;
+    }
+
+    /** Laid-out start of the page at {@code index} on the handler's primary axis. */
+    private static int primaryStartOf(ViewGroup parent, int index, StackOrientation orientation) {
+        if (index < 0 || index >= parent.getChildCount()) return 0;
+        View child = parent.getChildAt(index);
+        return (int) orientation.primaryStart(child.getLeft(), child.getTop());
+    }
+
+    /**
+     * Scroll offset on the axis the stack uses. Reads scrollX or scrollY according to the handler
+     * family, so it always matches the axis that primaryStart() reports.
+     */
+    private static int primaryScroll(View recents, StackOrientation orientation) {
+        return (int) orientation.primaryScroll(recents.getScrollX(), recents.getScrollY());
+    }
+
+    private static boolean isRtl(View recents) {
+        try {
+            return fIsRtl != null && (boolean) fIsRtl.get(recents);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean isTaskView(View v) {
+        return sTaskViewClass != null && sTaskViewClass.isInstance(v);
+    }
+
+    /** True while the TaskView still belongs to a RecentsView child list. */
+    private static boolean isInRecents(View task) {
+        if (sRecentsViewClass == null) return false;
+        Object parent = task.getParent();
+        if (parent == null || !sRecentsViewClass.isInstance(parent)) return false;
+        return ((ViewGroup) parent).indexOfChild(task) >= 0;
+    }
+
+    private static float bound(float v, float min, float max) {
+        return v < min ? min : (v > max ? max : v);
+    }
+}

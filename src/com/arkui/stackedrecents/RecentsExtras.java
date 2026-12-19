@@ -1,0 +1,279 @@
+/*
+ * Recents Extras for Pixel Launcher — ported from PixelLauncherEnhanced (GPL-3.0)
+ *
+ * Two optional tweaks for Pixel Launcher's Recents overview:
+ *
+ *   1. "Remove screenshot button"  (launcher_stack_popup_remove_screenshot)
+ *        Hides the screenshot button (id `action_screenshot`) in the overview actions row.
+ *
+ *   2. "Disable selection"         (launcher_stack_popup_disable_selection)
+ *        Hides the select button (id `action_select`) AND turns off image/text selection on the
+ *        task previews (TaskOverlay.initOverlay(..., isAllowed=true) is pre-empted to `false`).
+ *
+ * Both switches live in Settings.System (readable without any permission), same as the stack
+ * parameters, so they can be toggled without a settings UI:
+ *   adb shell settings put system launcher_stack_popup_remove_screenshot 1
+ *   adb shell settings put system launcher_stack_popup_disable_selection 1
+ *
+ * All hooks are optional: a missing method here must not take the core stack down, so every hook
+ * is installed in its own transaction and failures are swallowed (see install()).
+ */
+package com.arkui.stackedrecents;
+
+import android.content.res.Resources;
+import android.view.View;
+import android.view.ViewTreeObserver;
+
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
+import java.util.HashSet;
+import java.util.Set;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+
+final class RecentsExtras {
+    /** Settings.System keys (same naming scheme as the stack settings). */
+    static final String KEY_REMOVE_SCREENSHOT = "launcher_stack_popup_remove_screenshot";
+    static final String KEY_DISABLE_SELECTION = "launcher_stack_popup_disable_selection";
+
+    /** How we tag a hidden button so we can restore it when the switch is turned off. */
+    private static final String FIELD_FORCE_HIDDEN = "srForceHidden";
+    private static final String FIELD_STOCK_VISIBILITY = "srStockVisibility";
+    private static final String FIELD_HIDE_LISTENER = "srHideListener";
+
+    private static volatile boolean sRemoveScreenshot;
+    private static volatile boolean sDisableSelection;
+
+    /** The view we installed the hide-listener on. Weak so a recycled view cannot leak. */
+    private static WeakReference<View> sHiddenScreenshot = new WeakReference<>(null);
+    private static WeakReference<View> sHiddenSelect = new WeakReference<>(null);
+
+    /** Overlay classes already hooked, to avoid stacking duplicate hooks. */
+    private static final Set<Class<?>> sHookedOverlayClasses = new HashSet<>();
+
+    private RecentsExtras() {}
+
+    // ------------------------------------------------------------------ setup
+
+    /**
+     * Installs the two optional tweaks. Never throws: each is its own transaction; a failure in
+     * one is logged and skipped.
+     */
+    static void install(ClassLoader cl) {
+        hookDisableSelection(cl);
+        hookOverviewActions(cl);
+    }
+
+    /** Read the two switches. Called on every update() (same cadence as stack prefs). */
+    static void readPrefs(android.content.Context ctx) {
+        try {
+            android.content.ContentResolver cr = ctx.getContentResolver();
+            sRemoveScreenshot = android.provider.Settings.System.getInt(
+                    cr, KEY_REMOVE_SCREENSHOT, 0) != 0;
+            sDisableSelection = android.provider.Settings.System.getInt(
+                    cr, KEY_DISABLE_SELECTION, 0) != 0;
+        } catch (Throwable ignored) {
+            sRemoveScreenshot = false;
+            sDisableSelection = false;
+        }
+        applyVisibility();
+    }
+
+    // --------------------------------------------------------- 1. disable selection (hook)
+
+    /**
+     * Pixel's per-task overlay is created by TaskOverlayFactory$TaskOverlay subclasses. Each
+     * subclass has a private `initOverlay(..., boolean isAllowed)` — the last boolean is the
+     * "selection allowed" flag. PLE flips that last boolean to `true`; here we flip it to
+     * `false` so the preview cannot enter text/image selection.
+     *
+     * We cannot reference the class directly (it is an inner class of a different package and
+     * may vary between builds), so the hook discovers subclasses as they are constructed and
+     * hooks their `initOverlay` once, the first time we see them.
+     */
+    private static void hookDisableSelection(ClassLoader cl) {
+        final Class<?> taskOverlayClass;
+        try {
+            taskOverlayClass = XposedHelpers.findClass(
+                    "com.android.quickstep.TaskOverlayFactory$TaskOverlay", cl);
+        } catch (Throwable t) {
+            return;
+        }
+
+        try {
+            HookTransactions.findAndHookMethod(taskOverlayClass, "<init>", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    final Object self = p.thisObject;
+                    final Class<?> cls = self.getClass();
+                    if (cls == taskOverlayClass) return;
+                    synchronized (sHookedOverlayClasses) {
+                        if (!sHookedOverlayClasses.add(cls)) return;
+                    }
+                    for (Method m : cls.getDeclaredMethods()) {
+                        if (!"initOverlay".equals(m.getName())) continue;
+                        Class<?>[] params = m.getParameterTypes();
+                        if (params.length == 0) continue;
+                        if (params[params.length - 1] != boolean.class) continue;
+                        try {
+                            XposedBridge.hookMethod(m, new XC_MethodHook() {
+                                @Override protected void beforeHookedMethod(MethodHookParam p2) {
+                                    if (!sDisableSelection) return;
+                                    // AOSP: TaskOverlay.initOverlay(..., boolean isAllowed).
+                                    // PLE sets this to `true` to FORCE the overlay (and its
+                                    // selection) on. "Disable selection" wants the opposite: the
+                                    // overlay/selection stays off, so we pass `false`.
+                                    p2.args[p2.args.length - 1] = Boolean.FALSE;
+                                }
+                            });
+                        } catch (Throwable t) {
+                        }
+                    }
+                }
+            });
+        } catch (Throwable t) {
+        }
+    }
+
+    // ----------------------------------------------------- 2. screenshot / select button hide
+
+    /**
+     * OverviewActionsView is the row of buttons under the task cards (Screenshot, Select,
+     * Clear all). We hook its onFinishInflate(): the row is already inflated with the button
+     * views, so we just find `action_screenshot` / `action_select` by resource id and hide them.
+     *
+     * The Launcher re-shows its own buttons every time the overview opens (it writes
+     * visibility in `updateVisibilities`), hence the OnPreDrawListener that re-applies GONE
+     * before every frame while the switch is on. Same approach as PLE.
+     */
+    private static void hookOverviewActions(ClassLoader cl) {
+        final Class<?> actionsViewClass;
+        try {
+            actionsViewClass = XposedHelpers.findClass(
+                    "com.android.quickstep.views.OverviewActionsView", cl);
+        } catch (Throwable t) {
+            return;
+        }
+
+        try {
+            HookTransactions.findAndHookMethod(actionsViewClass, "onFinishInflate",
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            final View self = (View) p.thisObject;
+                            bindOverviewActions(self);
+                        }
+                    });
+        } catch (Throwable t) {
+        }
+
+        // The actions view is reused across overview sessions; when it is attached again the
+        // buttons may have been re-shown. Re-apply on every attach.
+        try {
+            HookTransactions.findAndHookMethod(actionsViewClass, "onAttachedToWindow",
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            final View self = (View) p.thisObject;
+                            bindOverviewActions(self);
+                            applyVisibility();
+                        }
+                    });
+        } catch (Throwable t) {
+        }
+    }
+
+    /** Find the action buttons in the just-inflated row and remember them for hide/restore. */
+    private static void bindOverviewActions(View root) {
+        try {
+            View screenshot = findViewById(root, "action_screenshot");
+            View select = findViewById(root, "action_select");
+            if (screenshot != null) sHiddenScreenshot = new WeakReference<>(screenshot);
+            if (select != null) sHiddenSelect = new WeakReference<>(select);
+            applyVisibility();
+        } catch (Throwable ignored) {}
+    }
+
+    private static View findViewById(View root, String idName) {
+        try {
+            Resources res = root.getContext().getResources();
+            int id = res.getIdentifier(idName, "id", root.getContext().getPackageName());
+            if (id == 0) return null;
+            return root.findViewById(id);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Apply the current switch state to the two known buttons. */
+    private static void applyVisibility() {
+        applyHidden(sHiddenScreenshot.get(), sRemoveScreenshot);
+        applyHidden(sHiddenSelect.get(), sDisableSelection);
+    }
+
+    private static void applyHidden(View view, boolean hidden) {
+        if (view == null) return;
+        try {
+            boolean already = Boolean.TRUE.equals(
+                    XposedHelpers.getAdditionalInstanceField(view, FIELD_FORCE_HIDDEN));
+            if (hidden) {
+                if (!already) {
+                    XposedHelpers.setAdditionalInstanceField(view, FIELD_FORCE_HIDDEN, Boolean.TRUE);
+                    XposedHelpers.setAdditionalInstanceField(view, FIELD_STOCK_VISIBILITY,
+                            Integer.valueOf(view.getVisibility()));
+                    attachHideListener(view);
+                }
+                forceGone(view);
+            } else if (already) {
+                XposedHelpers.setAdditionalInstanceField(view, FIELD_FORCE_HIDDEN, Boolean.FALSE);
+                detachHideListener(view);
+                Object stock = XposedHelpers.getAdditionalInstanceField(view, FIELD_STOCK_VISIBILITY);
+                view.setVisibility(stock instanceof Integer ? (Integer) stock : View.VISIBLE);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void forceGone(View view) {
+        if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
+    }
+
+    /**
+     * Re-apply GONE before each frame. Without this the Launcher's own code (which sets the
+     * button visible when the overview opens) would bring it back right after we hide it.
+     * The listener removes itself when the switch is turned off.
+     */
+    private static void attachHideListener(final View view) {
+        try {
+            Object existing = XposedHelpers.getAdditionalInstanceField(view, FIELD_HIDE_LISTENER);
+            if (existing instanceof ViewTreeObserver.OnPreDrawListener) return;
+            final ViewTreeObserver.OnPreDrawListener listener =
+                    new ViewTreeObserver.OnPreDrawListener() {
+                        @Override public boolean onPreDraw() {
+                            try {
+                                boolean hidden = Boolean.TRUE.equals(
+                                        XposedHelpers.getAdditionalInstanceField(
+                                                view, FIELD_FORCE_HIDDEN));
+                                if (!hidden) return true;
+                                forceGone(view);
+                                return true;
+                            } catch (Throwable t) {
+                                return true;
+                            }
+                        }
+                    };
+            view.getViewTreeObserver().addOnPreDrawListener(listener);
+            XposedHelpers.setAdditionalInstanceField(view, FIELD_HIDE_LISTENER, listener);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void detachHideListener(View view) {
+        try {
+            Object lis = XposedHelpers.getAdditionalInstanceField(view, FIELD_HIDE_LISTENER);
+            if (lis instanceof ViewTreeObserver.OnPreDrawListener) {
+                view.getViewTreeObserver().removeOnPreDrawListener(
+                        (ViewTreeObserver.OnPreDrawListener) lis);
+            }
+            XposedHelpers.setAdditionalInstanceField(view, FIELD_HIDE_LISTENER, null);
+        } catch (Throwable ignored) {}
+    }
+
+}
