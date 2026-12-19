@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 public final class StackGeometry {
@@ -43,6 +44,14 @@ public final class StackGeometry {
     public static final String KEY_ENABLED = "launcher_stack_recents";
     public static final String KEY_SPACING = "launcher_stack_spacing";       // percent
     public static final String KEY_SCALE_STEP = "launcher_stack_scale_step"; // permille
+    /**
+     * Master switch for the haptic feedback (vibration) the Launcher plays while the recents
+     * cards are swiped / paged. Default 0 = suppressed (the module turns the swipe tick off).
+     * 1 = enabled (the Launcher's stock behaviour).
+     */
+    public static final String KEY_HAPTIC_FEEDBACK = "launcher_stack_swipe_vibration";
+    /** Default for KEY_HAPTIC_FEEDBACK: off. */
+    public static final int HAPTIC_FEEDBACK_DEFAULT = 0;
     /** Per-TaskView pose: {scale, primaryTranslation, alpha, axisCode}. */
     private static final Map<View, float[]> POSE = new WeakHashMap<>();
     /** Pose last pushed into the view, so an unchanged frame skips the reflective re-apply. */
@@ -57,6 +66,8 @@ public final class StackGeometry {
 
     private static float sSpacing = 0.28f;
     private static float sScaleStep = 0.025f;
+    /** Whether haptic feedback inside RecentsView is allowed (default false = suppressed). */
+    private static boolean sHapticFeedback;
     private static boolean sEnabled = true;
     private static long sLastPrefRead;
 
@@ -117,6 +128,8 @@ public final class StackGeometry {
                 new HookInstaller() { public void install() throws Throwable { hookTaskVisibility(); } });
         firstCoreFailure = installHookGroup("DRAW_ORDER", firstCoreFailure,
                 new HookInstaller() { public void install() throws Throwable { hookDrawingOrder(); } });
+        firstCoreFailure = installHookGroup("HAPTIC", firstCoreFailure,
+                new HookInstaller() { public void install() throws Throwable { hookHapticFeedback(); } });
 
         // Optional tweaks ported from PixelLauncherEnhanced (hide screenshot button / disable
         // selection). They are best-effort: a failure here must not disable the stack.
@@ -314,6 +327,62 @@ public final class StackGeometry {
         }
     }
 
+    // -------------------------------------------------- swipe haptic feedback
+
+    /**
+     * Swipe haptic feedback in the recents carousel.
+     *
+     * On the supported Launcher the swipe tick bypasses the View haptic API: PagedView's
+     * onScrollChanged -> onScrollOverPageChanged -> RecentsView.vibrateForScroll() ->
+     * VibratorWrapper.vibrate$1(VibrationEffect) -> system vibrator. So the switch has to cover
+     * both that path (vibrateForScroll) and any haptic a view in the RecentsView subtree asks
+     * for via View.performHapticFeedback.
+     *
+     * Default is OFF (HAPTIC_FEEDBACK_DEFAULT = 0): the module suppresses the swipe tick.
+     * Setting launcher_stack_swipe_vibration = 1 restores the stock vibration.
+     */
+    private static void hookHapticFeedback() throws Throwable {
+        XC_MethodHook suppress = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                try {
+                    if (sHapticFeedback) return;            // switch on: stock behaviour
+                    View v = (View) p.thisObject;
+                    if (inRecentsSubtree(v)) p.setResult(Boolean.FALSE);
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        HookTransactions.hookAllMethods(View.class, "performHapticFeedback", suppress);
+
+        // The recents scroll tick bypasses the View haptic API: hook the method that plays it.
+        try {
+            HookTransactions.findAndHookMethod(sRecentsViewClass, "vibrateForScroll",
+                    new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            try {
+                                if (!sHapticFeedback) p.setResult(null);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            // Keep the View hook working: a missing vibrateForScroll must not roll back the
+            // whole group.
+            XposedBridge.log("[StackedRecents] vibrateForScroll hook skipped: " + t);
+        }
+    }
+
+    /** True when {@code v} is part of a RecentsView's view tree (the card carousel). */
+    private static boolean inRecentsSubtree(View v) {
+        View cur = v;
+        for (int guard = 0; cur != null && guard < 64; guard++) {
+            if (sRecentsViewClass != null && sRecentsViewClass.isInstance(cur)) return true;
+            Object parent = cur.getParent();
+            cur = (parent instanceof View) ? (View) parent : null;
+        }
+        return false;
+    }
+
     // ------------------------------------------------ deterministic drawing order
 
     /**
@@ -427,6 +496,8 @@ public final class StackGeometry {
                     ctx.getContentResolver(), KEY_SCALE_STEP, 25);
             sSpacing = bound(spacing / 100f, 0.05f, 0.80f);
             sScaleStep = bound(scaleStep / 1000f, 0.001f, 0.10f);
+            sHapticFeedback = Settings.System.getInt(ctx.getContentResolver(),
+                    KEY_HAPTIC_FEEDBACK, HAPTIC_FEEDBACK_DEFAULT) != 0;
         } catch (Throwable t) {
             sEnabled = true;
         }
