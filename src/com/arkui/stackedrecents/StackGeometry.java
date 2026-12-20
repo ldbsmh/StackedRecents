@@ -544,7 +544,16 @@ public final class StackGeometry {
             final float amount = active ? amount(recents) : 0f;
             boolean changed = false;
             boolean needsSettleFrame = false;
-            final boolean flinging = isFlinging(recents);
+            /*
+             * "Real motion" has two sources: the fling scroller (mScroller running) and the
+             * finger currently dragging (PagedView.mIsBeingDragged). The settle absorber only
+             * exists to hide layout jitter; it must never swallow what the user is doing. While
+             * the scroller is idle but the finger is down, a fast swipe easily moves more than
+             * half a page per frame - absorbing that froze the card and then let the residual
+             * decay back, which is the "swipe bounces back to the right" look on the way to the
+             * last card.
+             */
+            final boolean flinging = isFlinging(recents) || isDragging(recents);
             java.util.Set<Integer> live = new java.util.HashSet<>();
 
             // Children are pages, so the child index is what getScrollForPage() expects.
@@ -818,6 +827,25 @@ public final class StackGeometry {
             Object finished = XposedHelpers.callMethod(scroller, "isFinished");
             return Boolean.FALSE.equals(finished);
         } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * True while the user's finger is dragging the pager (PagedView.mIsBeingDragged, exposed as
+     * isHandlingTouch()). During a drag the scroller is idle, so {@link #isFlinging} alone reports
+     * "not moving" - which made the jump absorber eat fast drag frames.
+     */
+    private static boolean isDragging(View recents) {
+        try {
+            Object handling = XposedHelpers.callMethod(recents, "isHandlingTouch");
+            if (Boolean.TRUE.equals(handling)) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object dragged = XposedHelpers.getObjectField(recents, "mIsBeingDragged");
+            return Boolean.TRUE.equals(dragged);
+        } catch (Throwable ignored) {
             return false;
         }
     }
