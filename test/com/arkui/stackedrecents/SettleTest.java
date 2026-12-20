@@ -102,6 +102,25 @@ public final class SettleTest {
         ok("idle is not busy", !busy.update(0f, 0f, PAGE, false, 16L));
         ok("after a jump it is busy", busy.update(800f, 800f, PAGE, false, 32L));
 
+        // 10. snap() is the reflow path (a task was dismissed and the pager re-laid out): whatever
+        //     was absorbed is dropped at once and the new position becomes the baseline, so the
+        //     next frame is NOT seen as another jump and nothing decays back.
+        CardSettle reflow = new CardSettle();
+        reflow.update(0f, 0f, PAGE, false, 0L);
+        reflow.update(800f, 800f, PAGE, false, 16L);          // absorbed: residual -800
+        near("jump absorbed before reflow", reflow.positionResidual(), -800f, 1e-3f);
+        reflow.snap(800f);                                     // reflow: adopt 800 as baseline
+        near("snap clears the residual", reflow.positionResidual(), 0f, 1e-6f);
+        ok("snapped settle is idle", !reflow.isSettling());
+        reflow.update(800f, 800f, PAGE, false, 32L);           // same position as the baseline
+        near("no jump after snap", reflow.positionResidual(), 0f, 1e-6f);
+        reflow.update(0f, 0f, PAGE, false, 48L);               // a new jump is still absorbed
+        near("a fresh jump is absorbed after snap", reflow.positionResidual(), 800f, 1e-3f);
+        // Snap during the hold window must also cancel the pending hold.
+        reflow.snap(0f);
+        reflow.update(0f, 0f, PAGE, false, 64L);
+        near("snap clears the hold", reflow.positionResidual(), 0f, 1e-6f);
+
         System.out.printf("%n%d checks, %d failures%n", checks, failures);
         if (failures > 0) System.exit(1);
         System.out.println("PASS");

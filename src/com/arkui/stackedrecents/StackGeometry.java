@@ -58,6 +58,17 @@ public final class StackGeometry {
     private static final Map<View, float[]> APPLIED = new WeakHashMap<>();
     /** Per-card jump absorber; see CardSettle for why it is needed. */
     private static final Map<View, CardSettle> SETTLE = new WeakHashMap<>();
+    /**
+     * Reflow window: after the task list changed (a task was dismissed, or a TaskView is being
+     * removed/recycled) the pager re-lays out everything and the settle absorber must stay out
+     * of the way, otherwise the re-layout jump gets absorbed and decays back - the "page bounces
+     * right and then recovers" look after dismissing a card. Stores the uptime the window ends.
+     */
+    private static final Map<View, Long> REFLOW_UNTIL = new WeakHashMap<>();
+    /** Task count last seen per RecentsView; a change opens a reflow window. */
+    private static final Map<View, Integer> LAST_TASK_COUNT = new WeakHashMap<>();
+    /** Task count is changing for this long (ms) after the first change was noticed. */
+    private static final long REFLOW_WINDOW_MS = 350L;
     /** One pending animation callback per RecentsView while a card residual is decaying. */
     private static final Map<View, Runnable> SETTLE_FRAMES = new WeakHashMap<>();
     /** Drawing map rebuilt from update/layout, not allocated for every drawing slot. */
@@ -205,6 +216,25 @@ public final class StackGeometry {
                         update(v);
                     }
                 });
+
+        // Dismissing a card removes its TaskView and reflows the rest in place
+        // (RecentsDismissUtils: removeViewInLayout -> updateScrollSynchronously -> setCurrentPage).
+        // That is a real layout change, not jitter, so the settle absorber has to stay out of its
+        // way; open a reflow window when a TaskView is removed and let onLayout end it.
+        try {
+            HookTransactions.findAndHookMethod(sRecentsViewClass, "onViewRemoved",
+                    View.class, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            try {
+                                if (isTaskView((View) p.args[0])) openReflow((View) p.thisObject);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            // Optional: without it the window is still opened by the task-count change in update().
+            XposedBridge.log("[StackedRecents] onViewRemoved hook skipped: " + t);
+        }
     }
 
     // ---------------------------------------------------------- TaskView hooks
@@ -528,6 +558,10 @@ public final class StackGeometry {
             final StackOrientation orientation = orientationFor(recents);
             final int scroll = primaryScroll(recents, orientation);
 
+            // The task list changed (a card was dismissed): open/refresh the reflow window so the
+            // settle absorber does not treat the re-layout as jitter (see openReflow()).
+            trackTaskCount(recents, group);
+
             /*
              * Reject a scroll offset that cannot belong to this layout.
              *
@@ -537,14 +571,15 @@ public final class StackGeometry {
              * negative offset and the stack explodes. Wait for the value to become plausible
              * instead of computing from it.
              */
-            if (!scrollPlausible(group, orientation, scroll)) {
+            if (!scrollPlausible(group, orientation, scroll) && !inReflow(recents)) {
                 return;
             }
 
             final float amount = active ? amount(recents) : 0f;
             boolean changed = false;
             boolean needsSettleFrame = false;
-            final boolean flinging = isFlinging(recents);
+            // During a reflow the layout jump is real motion: never let CardSettle hold it.
+            final boolean flinging = isFlinging(recents) || inReflow(recents);
             java.util.Set<Integer> live = new java.util.HashSet<>();
 
             // Children are pages, so the child index is what getScrollForPage() expects.
@@ -564,11 +599,46 @@ public final class StackGeometry {
             }
             // A task can disappear with its TaskView recycled, which never reaches clearPose().
             LaunchAlign.retainAll(live);
-            if (changed) group.invalidate();
+            // A pose that changed without the frame being redrawn would only show up one frame
+            // later (the card "jumps" then catches up) - invalidate whenever the loop saw a
+            // change, and also while the reflow settles so the last absorbed value is painted.
+            if (changed || inReflow(recents)) group.invalidate();
             if (needsSettleFrame) scheduleSettleFrame(recents);
             else cancelSettleFrame(recents);
         } catch (Throwable ignored) {
         }
+    }
+
+    /** Open (or extend) the reflow window for a RecentsView. */
+    private static void openReflow(View recents) {
+        long until = SystemClock.uptimeMillis() + REFLOW_WINDOW_MS;
+        Long prev = REFLOW_UNTIL.get(recents);
+        if (prev == null || prev.longValue() < until) REFLOW_UNTIL.put(recents, until);
+    }
+
+    /** True while a RecentsView is re-laying out after a task list change. */
+    private static boolean inReflow(View recents) {
+        Long until = REFLOW_UNTIL.get(recents);
+        if (until == null) return false;
+        if (SystemClock.uptimeMillis() > until.longValue()) {
+            REFLOW_UNTIL.remove(recents);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Watch the TaskView count. A change means a card was added or dismissed: open the reflow
+     * window (onViewRemoved normally does it first; this covers the add / recycle paths too).
+     */
+    private static void trackTaskCount(View recents, ViewGroup group) {
+        int count = 0;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            if (isTaskView(group.getChildAt(i))) count++;
+        }
+        Integer prev = LAST_TASK_COUNT.get(recents);
+        if (prev != null && prev.intValue() != count) openReflow(recents);
+        LAST_TASK_COUNT.put(recents, count);
     }
 
     private static void scheduleSettleFrame(final View recents) {
@@ -718,8 +788,15 @@ public final class StackGeometry {
             SETTLE.put(task, settle);
         }
         float primarySize = orientation.primarySize(task.getWidth(), task.getHeight());
-        settle.update(natural, offset, primarySize + pageSpacing, flinging,
-                SystemClock.uptimeMillis());
+        if (flinging) {
+            // Real motion (fling, or a reflow after a task was dismissed): drop anything that was
+            // absorbed earlier and take the current layout as the new baseline, so the residual
+            // cannot decay back and pull the card backwards.
+            settle.snap(natural);
+        } else {
+            settle.update(natural, offset, primarySize + pageSpacing, false,
+                    SystemClock.uptimeMillis());
+        }
         // Do not add distanceResidual here: natural and offset are currently the same signal.
         // CardSettle's correction is applied exactly once after geometry below.
 

@@ -104,6 +104,21 @@ public final class CardSettle {
         holdUntil = 0L;
     }
 
+    /**
+     * Drop any absorbed jump and adopt {@code natural} as the new baseline, so the very next
+     * update() measures its jump from the current layout instead of from the frame before a
+     * reflow. Used while the list is being re-laid out (a task was dismissed): the layout is
+     * genuinely moving, nothing should be "absorbed" and decayed back.
+     */
+    public void snap(float natural) {
+        positionResidual = 0f;
+        distanceResidual = 0f;
+        holdUntil = 0L;
+        naturalPosition = natural;
+        lastDistance = natural;
+        residualAt = 0L;
+    }
+
     private static float settled(float value) {
         return Math.abs(value) < MIN_RESIDUAL ? 0f : value;
     }
