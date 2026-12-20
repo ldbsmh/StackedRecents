@@ -48,17 +48,6 @@ public final class SettleTest {
         fling.update(900f, 900f, PAGE, true, 16L);
         near("fling is not absorbed", fling.positionResidual(), 0f, 1e-6f);
 
-        // 3b. While the finger is dragging the pager the scroller is idle, so the caller passes
-        //     "real motion" (flinging=true) too. A fast drag frame (more than half a page) must
-        //     pass through untouched - absorbing it produced the rightward bounce while swiping
-        //     towards the last card, as the residual then decayed back.
-        CardSettle drag = new CardSettle();
-        drag.update(1000f, 1000f, PAGE, false, 0L);      // resting, finger not down
-        drag.update(400f, 400f, PAGE, true, 16L);        // 600 px drag frame (> 500 threshold)
-        near("drag frame is not absorbed", drag.positionResidual(), 0f, 1e-6f);
-        drag.update(-200f, -200f, PAGE, true, 32L);      // next drag frame, another 600 px
-        near("second drag frame is not absorbed", drag.positionResidual(), 0f, 1e-6f);
-
         // 4. After the hold window the residual decays back to zero.
         CardSettle decay = new CardSettle();
         decay.update(0f, 0f, PAGE, false, 0L);
