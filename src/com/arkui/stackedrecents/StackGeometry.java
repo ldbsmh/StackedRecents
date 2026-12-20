@@ -141,6 +141,26 @@ public final class StackGeometry {
                 new HookInstaller() { public void install() throws Throwable { hookDrawingOrder(); } });
         firstCoreFailure = installHookGroup("HAPTIC", firstCoreFailure,
                 new HookInstaller() { public void install() throws Throwable { hookHapticFeedback(); } });
+        // Optional: hide the "Clear all" button in recents (launcher_stack_hide_clear_all).
+        try {
+            ClearAllHider.install(cl);
+        } catch (Throwable ignored) {
+        }
+        // Capture the Launcher application context for runtime prefs (Settings.System reads).
+        try {
+            HookTransactions.findAndHookMethod(android.app.Application.class, "attach",
+                    android.content.Context.class, new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            try {
+                                Object self = p.thisObject;
+                                if (self instanceof android.app.Application)
+                                    HookContext.attach((android.app.Application) self);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+        } catch (Throwable ignored) {
+        }
 
         // Optional tweaks ported from PixelLauncherEnhanced (hide screenshot button / disable
         // selection). They are best-effort: a failure here must not disable the stack.
