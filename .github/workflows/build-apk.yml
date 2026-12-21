@@ -41,6 +41,17 @@ jobs:
         run: |
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
+      - name: Download Android 37 platform jar
+        run: |
+          mkdir -p "$RUNNER_TEMP/stackedrecents"
+          # build.sh links against the Pixel Launcher API level (android-37).
+          curl --fail --location --retry 3 \
+            https://dl.google.com/android/repository/platform-37.0_r02.zip \
+            --output "$RUNNER_TEMP/stackedrecents/platform-37.zip"
+          unzip -q -o "$RUNNER_TEMP/stackedrecents/platform-37.zip" \
+            -d "$RUNNER_TEMP/stackedrecents/sdk" "android-37.0/android.jar"
+          test -s "$RUNNER_TEMP/stackedrecents/sdk/android-37.0/android.jar"
+
       - name: Download Xposed API 82
         run: |
           mkdir -p "$RUNNER_TEMP/stackedrecents"
@@ -57,11 +68,13 @@ jobs:
             src/com/arkui/stackedrecents/CardSettle.java \
             src/com/arkui/stackedrecents/StackOrientation.java \
             src/com/arkui/stackedrecents/TaskDrawingOrder.java \
+            src/com/arkui/stackedrecents/OverviewRect.java \
             test/com/arkui/stackedrecents/*.java
           java -cp build/test-classes com.arkui.stackedrecents.GeometryTest
           java -cp build/test-classes com.arkui.stackedrecents.SettleTest
           java -cp build/test-classes com.arkui.stackedrecents.OrientationTest
           java -cp build/test-classes com.arkui.stackedrecents.DrawingOrderTest
+          java -cp build/test-classes com.arkui.stackedrecents.OverviewRectTest
 
       - name: Restore stable test signing key (optional)
         env:
@@ -81,7 +94,7 @@ jobs:
             sudo ln -s "$JAVA_HOME" /usr/lib/jvm/java-17-openjdk
           fi
           export BT="$ANDROID_HOME/build-tools/36.0.0"
-          export AJ="$ANDROID_HOME/platforms/android-36/android.jar"
+          export AJ="$RUNNER_TEMP/stackedrecents/sdk/android-37.0/android.jar"
           export XPOSED_JAR="$RUNNER_TEMP/stackedrecents/api-82.jar"
           sh ./build.sh
           "$BT/apksigner" verify --verbose StackedRecents.apk
