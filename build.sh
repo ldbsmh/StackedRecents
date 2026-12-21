@@ -35,11 +35,14 @@ echo "== resources"
 # Do not pipe build commands through grep: without pipefail that hides the real
 # exit status and can produce an APK from incomplete inputs.
 "$BT/aapt2" compile --dir res -o build/res.zip
-"$BT/aapt2" link -o build/base.apk -I "$AJ" --manifest AndroidManifest.xml build/res.zip \
-    --min-sdk-version 26 --target-sdk-version 37
 
 echo "== compile"
-find src -name '*.java' -print > build/sources.list
+# R is generated from the linked resources (aapt2 link --java) so the settings activity can use
+# R.id / R.string without an Android Gradle plugin.
+mkdir -p build/gen build/classes
+"$BT/aapt2" link --java build/gen -o build/base.apk -I "$AJ" --manifest AndroidManifest.xml \
+    build/res.zip --min-sdk-version 26 --target-sdk-version 37
+find src build/gen -name '*.java' -print > build/sources.list
 javac -source 8 -target 8 -bootclasspath "$AJ" -classpath "$XPOSED_JAR" \
     -d build/classes @build/sources.list
 
