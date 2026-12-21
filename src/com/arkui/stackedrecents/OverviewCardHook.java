@@ -32,7 +32,9 @@
 package com.arkui.stackedrecents;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.graphics.Rect;
+import android.net.Uri;
 import android.view.View;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -43,6 +45,9 @@ final class OverviewCardHook {
     private static volatile int sShiftPx = 0;
     private static volatile long sLastRead;
     private static final long READ_INTERVAL_MS = 1000L;
+    /** Last values read from the module's provider (or the Settings.System fallback). */
+    private static volatile int sPercent = OverviewSettings.DEFAULT_CARD_SCALE_PERCENT;
+    private static volatile int sDp = OverviewSettings.DEFAULT_CARD_SHIFT_DP;
     /** Last values pushed into the launcher layout; a change asks the RecentsView to re-layout. */
     private static volatile float sAppliedScale = 1f;
     private static volatile int sAppliedShiftPx = 0;
@@ -83,14 +88,61 @@ final class OverviewCardHook {
                 });
     }
 
+    /**
+     * Ask the module's ContentProvider for the current values. The provider is exported and only
+     * answers the Pixel launcher uid (see OverviewContentProvider), so no permission is needed.
+     * Returns null when the module process is gone or the provider is not installed.
+     */
+    private static android.os.Bundle readFromProvider(Context ctx) {
+        try {
+            return ctx.getContentResolver().call(
+                    OverviewContentProvider.URI, OverviewContentProvider.METHOD_READ, null, null);
+        } catch (Throwable t) {
+            // Fall back to the exported query() shape for providers that only route through query.
+            Cursor c = null;
+            try {
+                c = ctx.getContentResolver().query(OverviewContentProvider.URI,
+                        null, null, null, null);
+                if (c == null || !c.moveToFirst()) return null;
+                android.os.Bundle b = new android.os.Bundle();
+                b.putInt(OverviewContentProvider.KEY_SCALE,
+                        c.getInt(c.getColumnIndexOrThrow("card_scale_percent")));
+                b.putInt(OverviewContentProvider.KEY_SHIFT,
+                        c.getInt(c.getColumnIndexOrThrow("card_shift_dp")));
+                return b;
+            } catch (Throwable ignored) {
+                return null;
+            } finally {
+                if (c != null) try { c.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     /** Re-read both prefs at most once per second, same cadence as StackGeometry.readPrefs. */
     private static void refresh(Context ctx, View recents) {
         long now = System.currentTimeMillis();
         if (now - sLastRead < READ_INTERVAL_MS) return;
         sLastRead = now;
         try {
-            int percent = OverviewSettings.getCardScalePercent(ctx);
-            int dp = OverviewSettings.getCardShiftDp(ctx);
+            int percent = sPercent;
+            int dp = sDp;
+            android.os.Bundle snapshot = readFromProvider(ctx);
+            if (snapshot != null) {
+                percent = OverviewSettings.clamp(snapshot.getInt(
+                        OverviewContentProvider.KEY_SCALE, sPercent),
+                        OverviewSettings.MIN_CARD_SCALE_PERCENT,
+                        OverviewSettings.MAX_CARD_SCALE_PERCENT);
+                dp = OverviewSettings.clamp(snapshot.getInt(
+                        OverviewContentProvider.KEY_SHIFT, sDp),
+                        OverviewSettings.MIN_CARD_SHIFT_DP, OverviewSettings.MAX_CARD_SHIFT_DP);
+            } else {
+                // Provider unreachable (module data cleared, provider missing): fall back to the
+                // Settings.System keys, which adb can still set.
+                percent = OverviewSettings.getCardScalePercent(ctx);
+                dp = OverviewSettings.getCardShiftDp(ctx);
+            }
+            sPercent = percent;
+            sDp = dp;
             float density = ctx.getResources().getDisplayMetrics().density;
             sScale = OverviewRect.scaleFactor(percent);
             sShiftPx = Math.round(OverviewRect.shiftDp(dp) * density);

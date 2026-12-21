@@ -232,8 +232,16 @@ Pixel 的 `applyScale()` / `applyTranslationX()` / `MultiValueAlpha.apply()` 都
 
 | 键 | 默认 | 范围 | 含义 |
 |---|---|---|---|
-| `launcher_stack_overview_card_scale` | `100` | 70–130（%） | 卡片大小。100 = 原生（`overview_max_scale` 0.70） |
-| `launcher_stack_overview_card_shift` | `0` | 0–60（dp） | 卡片位置下移多少，底部按钮跟着走 |
+| 设置项（设置界面） | 默认 | 范围 | 含义 |
+|---|---|---|---|
+| 卡片大小 | 100 | 70–130（%） | 100 = 原生（`overview_max_scale` 0.70） |
+| 卡片下移 | 0 | 0–60（dp） | 底部按钮跟着走 |
+
+设置值保存在模块私有文件 `overview_card.conf`（`Context.getFilesDir()`），由
+`OverviewContentProvider`（`content://com.arkui.stackedrecents.overview`，只允许模块自身和
+Pixel 启动器 uid 读取）提供给启动器进程里的 hook。**不写 Settings.System**：那条路需要
+`WRITE_SETTINGS` 特权权限，模块没有，之前在这里抛过 `SecurityException`。`Settings.System`
+里同名键仍作为只读兜底（adb 推送的值在设置界面里没有写文件时生效）：
 
 ```sh
 adb shell settings put system launcher_stack_overview_card_scale 110

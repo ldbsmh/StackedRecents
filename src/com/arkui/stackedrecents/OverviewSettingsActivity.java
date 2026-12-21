@@ -48,7 +48,7 @@ public class OverviewSettingsActivity extends Activity {
                 if (!fromUser) return;
                 int value = OverviewRect.MIN_SCALE_PERCENT + progress;
                 mScaleValue.setText(getString(R.string.overview_scale_value, value));
-                OverviewSettings.setCardScalePercent(OverviewSettingsActivity.this, value);
+                safeSetScale(value);
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
@@ -58,7 +58,7 @@ public class OverviewSettingsActivity extends Activity {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (!fromUser) return;
                 mShiftValue.setText(getString(R.string.overview_shift_value, progress));
-                OverviewSettings.setCardShiftDp(OverviewSettingsActivity.this, progress);
+                safeSetShift(progress);
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
@@ -66,16 +66,29 @@ public class OverviewSettingsActivity extends Activity {
 
         findViewById(R.id.overview_reset_button).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                OverviewSettings.setCardScalePercent(OverviewSettingsActivity.this,
-                        OverviewRect.DEFAULT_SCALE_PERCENT);
-                OverviewSettings.setCardShiftDp(OverviewSettingsActivity.this,
-                        OverviewRect.DEFAULT_SHIFT_DP);
+                safeSetScale(OverviewRect.DEFAULT_SCALE_PERCENT);
+                safeSetShift(OverviewRect.DEFAULT_SHIFT_DP);
                 mBinding = true;
                 bindScale(OverviewRect.DEFAULT_SCALE_PERCENT);
                 bindShift(OverviewRect.DEFAULT_SHIFT_DP);
                 mBinding = false;
             }
         });
+    }
+
+    /** A write failure (disk full, read-only data dir) must not crash the settings screen. */
+    private void safeSetScale(int value) {
+        try {
+            OverviewSettings.setCardScalePercent(this, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void safeSetShift(int value) {
+        try {
+            OverviewSettings.setCardShiftDp(this, value);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void bindScale(int percent) {
