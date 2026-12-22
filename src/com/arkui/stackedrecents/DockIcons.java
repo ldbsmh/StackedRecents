@@ -5,8 +5,10 @@
  * Builds a dock icon the same way the launcher builds a workspace icon: the app drawable goes
  * through BaseIconFactory.createBadgedIconBitmap() (normalises legacy / non-adaptive icons,
  * adds shadows, sizes the bitmap) and then BitmapInfo.newIcon(ctx, flags, desktopIconShape)
- * renders it with the desktop icon shape. Anything that cannot run the launcher pipeline
- * (class not found, factory failure) falls back to the plain drawable.
+ * renders it with the desktop icon shape. When the follow-shape switch is off the adaptive
+ * icon is composed into a circle (the launcher's default shape) instead: on this Android
+ * version the system icon mask is the user's desktop shape, so a normal render would keep it.
+ * Anything that cannot run the launcher pipeline falls back to the plain drawable.
  */
 package com.arkui.stackedrecents;
 
@@ -31,11 +33,87 @@ final class DockIcons {
         sLoader = cl;
     }
 
+    /** Calls BitmapInfo.newIcon(ctx, flags=0, shape) and returns the drawable, or fallback. */
+    private static Drawable newIcon(Object bitmapInfo, Context ctx, Object shape,
+            Drawable fallback) {
+        try {
+            Method newIcon = null;
+            for (Method m : bitmapInfo.getClass().getMethods()) {
+                if ("newIcon".equals(m.getName()) && m.getParameterCount() == 3) {
+                    newIcon = m;
+                    break;
+                }
+            }
+            if (newIcon == null) return fallback;
+            Object result = newIcon.invoke(bitmapInfo, ctx, 0, shape);
+            return result instanceof Drawable ? (Drawable) result : fallback;
+        } catch (Throwable t) {
+            return fallback;
+        }
+    }
+
     /**
-     * The dock icon for an app: the launcher's own badged bitmap renderer with the current
-     * desktop icon shape. Returns {@code fallback} when the launcher pipeline is unavailable.
+     * Renders an adaptive app icon into a bitmap clipped to a circle (the launcher default),
+     * composing its background and foreground layers the same way AdaptiveIconDrawable does
+     * (both layers are 1 + 2*extraInsetFraction larger than the icon and centred).
+     * Used when "follow desktop shape" is off: on this Android version the system icon mask
+     * is the desktop icon shape, so a normally rendered icon would keep the desktop shape.
+     * Returns a BitmapDrawable, or null for non-adaptive drawables.
      */
-    static Drawable shaped(Context ctx, Drawable fallback) {
+    private static Drawable circleMasked(Context ctx, Drawable drawable, int size) {
+        try {
+            if (!(drawable instanceof android.graphics.drawable.AdaptiveIconDrawable)) return null;
+            android.graphics.drawable.AdaptiveIconDrawable ai =
+                    (android.graphics.drawable.AdaptiveIconDrawable) drawable;
+            android.graphics.drawable.Drawable fg = ai.getForeground();
+            android.graphics.drawable.Drawable bg = ai.getBackground();
+            if (fg == null && bg == null) return null;
+            float frac = android.graphics.drawable.AdaptiveIconDrawable.getExtraInsetFraction();
+            int layerSize = Math.round(size * (1 + 2 * frac));
+            int offset = (layerSize - size) / 2;
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                    size, size, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
+            android.graphics.Path circle = new android.graphics.Path();
+            circle.addCircle(size / 2f, size / 2f, size / 2f,
+                    android.graphics.Path.Direction.CW);
+            canvas.clipPath(circle);
+            canvas.translate(-offset, -offset);
+            if (bg != null) {
+                bg.setBounds(0, 0, layerSize, layerSize);
+                bg.draw(canvas);
+            }
+            if (fg != null) {
+                fg.setBounds(0, 0, layerSize, layerSize);
+                fg.draw(canvas);
+            }
+            return new android.graphics.drawable.BitmapDrawable(ctx.getResources(), bitmap);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "circleMasked FAILED " + t);
+            return null;
+        }
+    }
+
+    /** Width of the BitmapInfo's icon bitmap (the size its IconShape was built for). */
+    private static int iconSize(Object bitmapInfo, Context ctx) {
+        try {
+            Object icon = XposedHelpers.getObjectField(bitmapInfo, "icon");
+            if (icon instanceof android.graphics.Bitmap) {
+                int w = ((android.graphics.Bitmap) icon).getWidth();
+                if (w > 0) return w;
+            }
+        } catch (Throwable ignored) {
+        }
+        return Math.round(48 * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    /**
+     * The dock icon for an app: the launcher's own badged bitmap renderer, drawn with the
+     * desktop icon shape when {@code followShape} is true, or with the launcher's default shape
+     * (system mask, a circle) when it is false. Returns {@code fallback} when the launcher
+     * pipeline is unavailable.
+     */
+    static Drawable render(Context ctx, Drawable fallback, boolean followShape) {
         if (ctx == null || fallback == null) return fallback;
         Object icons = null;
         try {
@@ -67,19 +145,25 @@ final class DockIcons {
             Object bitmapInfo = create.invoke(icons, fallback, options);
             if (bitmapInfo == null) return fallback;
 
-            Object shape = DockIconShape.desktopIconShape(ctx);
-            // BitmapInfo.newIcon(Context, int flags, IconShape shape) -> FastBitmapDrawable.
-            // Passing the desktop IconShape is exactly what makes a workspace-style icon.
-            Method newIcon = null;
-            for (Method m : bitmapInfo.getClass().getMethods()) {
-                if ("newIcon".equals(m.getName()) && m.getParameterCount() == 3) {
-                    newIcon = m;
-                    break;
-                }
+            // Icon bitmap size: the launcher's own IconShape is "sized" to this bitmap, so the
+            // built circle must use the same size.
+            int size = iconSize(bitmapInfo, ctx);
+            if (followShape) {
+                // Desktop shape on: the launcher renders the icon with the desktop IconShape.
+                Object shape = DockIconShape.desktopIconShape(ctx);
+                return newIcon(bitmapInfo, ctx, shape, fallback);
             }
-            if (newIcon == null) return fallback;
-            Object result = newIcon.invoke(bitmapInfo, ctx, 0, shape);
-            return result instanceof Drawable ? (Drawable) result : fallback;
+            // Follow-shape off: the launcher's default is a circle. But on this Android version
+            // the system icon mask (config_icon_mask) is the user's desktop shape, so the bitmap
+            // built above is already cut to the desktop shape. Re-mask the AdaptiveIconDrawable
+            // to a circle (the launcher's default) and rebuild the BitmapInfo from it.
+            Drawable circleDrawable = circleMasked(ctx, fallback, size);
+            if (circleDrawable != null) {
+                // The circle bitmap is the complete icon already; no further masking wanted.
+                return circleDrawable;
+            }
+            // Non-adaptive drawable (legacy bitmap): it has no mask to replace, use it as is.
+            return fallback;
         } catch (Throwable t) {
             XposedBridge.log(TAG + "SHAPED_ICON_FAILED " + t);
             return fallback;

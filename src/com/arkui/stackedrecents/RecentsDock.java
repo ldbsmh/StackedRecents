@@ -676,6 +676,7 @@ final class RecentsDock {
         private final int touchSlop;
         private final List<Icon> icons = new ArrayList<>();
         private String loadedApps = "\u0000";
+        private boolean loadedFollowShape = true;
         private View pressed;
         private int activeIndex = -1;
         private float downX, downY;
@@ -774,8 +775,10 @@ final class RecentsDock {
 
         /** Rebuild the icon row when the setting changed (or on first fill). */
         void reloadIfChanged(String appsRaw) {
-            if (loadedApps.equals(appsRaw)) return;
+            boolean followShape = sFollowIconShape;
+            if (loadedApps.equals(appsRaw) && loadedFollowShape == followShape) return;
             loadedApps = appsRaw;
+            loadedFollowShape = followShape;
             row.removeAllViews();
             icons.clear();
             loadIcons(appsRaw);
@@ -850,9 +853,10 @@ final class RecentsDock {
         private ImageView makeIcon(final Icon entry) {
             ImageView icon = new ImageView(getContext());
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            Drawable iconDrawable = sFollowIconShape
-                    ? DockIcons.shaped(getContext(), entry.drawable)
-                    : entry.drawable;
+            // DockIcons renders the icon through the launcher pipeline: with followShape on it
+            // uses the desktop IconShape (desktop shape), with it off it composes a circle - the
+            // launcher's default shape.
+            Drawable iconDrawable = DockIcons.render(getContext(), entry.drawable, sFollowIconShape);
             icon.setImageDrawable(iconDrawable);
             icon.setContentDescription(entry.label);
             icon.setClickable(false);

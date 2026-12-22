@@ -39,9 +39,13 @@ final class DockIconShape {
     /** ThemeManager instance captured from the parseIconState hook. */
     private static volatile Object sThemeManager;
 
+    /** Launcher classloader captured at install. */
+    private static volatile ClassLoader sLoader;
+
     private DockIconShape() {}
 
     static void install(ClassLoader cl) {
+        sLoader = cl;
         try {
             Class<?> themeManager = XposedHelpers.findClass(L3 + "graphics.ThemeManager", cl);
             Class<?> iconState = XposedHelpers.findClass(
@@ -80,6 +84,47 @@ final class DockIconShape {
 
     static void setOnChange(Runnable listener) {
         sOnChange = listener;
+    }
+
+    /**
+     * A circular IconShape (the launcher's default shape, ShapeDelegate$Circle), built for an
+     * icon bitmap of {@code size} px via GraphicsUtils.generateIconShape(size, path) - the same
+     * call the launcher uses for every icon shape. Used when "follow desktop shape" is off.
+     */
+    static Object defaultCircleShape(Context ctx, int size) {
+        if (size <= 0) return null;
+        try {
+            ClassLoader cl = sLoader != null ? sLoader : ctx.getClassLoader();
+            Class<?> circleClass = XposedHelpers.findClass(
+                    L3 + "graphics.ShapeDelegate$Circle", cl);
+            Object circle = circleClass.getConstructor().newInstance();
+            java.lang.reflect.Method addToPath = null;
+            for (java.lang.reflect.Method m : circleClass.getDeclaredMethods()) {
+                if ("addToPath".equals(m.getName()) && m.getParameterCount() == 4
+                        && m.getParameterTypes()[3] == android.graphics.Path.class) {
+                    addToPath = m;
+                    addToPath.setAccessible(true);
+                    break;
+                }
+            }
+            if (addToPath == null) {
+                return null;
+            }
+            android.graphics.Path outline = new android.graphics.Path();
+            addToPath.invoke(circle, 0f, 0f, size / 2f, outline);
+            Class<?> utils = XposedHelpers.findClass(L3 + "icons.GraphicsUtils", cl);
+            for (java.lang.reflect.Method m : utils.getDeclaredMethods()) {
+                if ("generateIconShape".equals(m.getName()) && m.getParameterCount() == 2
+                        && m.getParameterTypes()[0] == int.class) {
+                    m.setAccessible(true);
+                    return m.invoke(null, size, outline);
+                }
+            }
+            return null;
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "defaultCircleShape FAILED " + t);
+            return null;
+        }
     }
 
     /**
