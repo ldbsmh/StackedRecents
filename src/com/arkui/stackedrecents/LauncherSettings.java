@@ -28,6 +28,7 @@ public final class LauncherSettings {
     public boolean hideClearAll = true;
     public boolean dockEnabled = true;
     public String dockApps = "";
+    public boolean dockFollowShape = true;
 
     private static volatile LauncherSettings sCurrent;
     private static volatile long sLastRead;
@@ -77,6 +78,8 @@ public final class LauncherSettings {
                     out.hideClearAll);
             out.dockEnabled = snapshot.getBoolean(OverviewContentProvider.KEY_DOCK,
                     out.dockEnabled);
+            out.dockFollowShape = snapshot.getBoolean(OverviewContentProvider.KEY_DOCK_FOLLOW_SHAPE,
+                    out.dockFollowShape);
             String apps = snapshot.getString(OverviewContentProvider.KEY_DOCK_APPS);
             out.dockApps = apps == null ? "" : apps.trim();
             return out;
@@ -102,6 +105,8 @@ public final class LauncherSettings {
                     ctx.getContentResolver(), ModuleSettings.KEY_HIDE_CLEAR_ALL, 1) != 0;
             out.dockEnabled = android.provider.Settings.System.getInt(
                     ctx.getContentResolver(), ModuleSettings.KEY_DOCK, 1) != 0;
+            out.dockFollowShape = android.provider.Settings.System.getInt(
+                    ctx.getContentResolver(), ModuleSettings.KEY_DOCK_FOLLOW_SHAPE, 1) != 0;
             String apps = android.provider.Settings.System.getString(
                     ctx.getContentResolver(), ModuleSettings.KEY_DOCK_APPS);
             out.dockApps = apps == null ? "" : apps.trim();

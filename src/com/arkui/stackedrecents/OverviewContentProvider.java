@@ -33,6 +33,7 @@ public final class OverviewContentProvider extends ContentProvider {
     public static final String KEY_HIDE_CLEAR_ALL = "hide_clear_all";
     public static final String KEY_DOCK = "dock_enabled";
     public static final String KEY_DOCK_APPS = "dock_apps";
+    public static final String KEY_DOCK_FOLLOW_SHAPE = "dock_follow_shape";
 
     @Override public boolean onCreate() { return true; }
 
@@ -51,6 +52,7 @@ public final class OverviewContentProvider extends ContentProvider {
         result.putBoolean(KEY_HIDE_CLEAR_ALL, ModuleSettings.hideClearAll(ctx));
         result.putBoolean(KEY_DOCK, ModuleSettings.dockEnabled(ctx));
         result.putString(KEY_DOCK_APPS, ModuleSettings.joinPackageList(ModuleSettings.dockApps(ctx)));
+        result.putBoolean(KEY_DOCK_FOLLOW_SHAPE, ModuleSettings.dockFollowShape(ctx));
         return result;
     }
 
@@ -74,7 +76,7 @@ public final class OverviewContentProvider extends ContentProvider {
                 new String[] { "stack_enabled",
                         "stack_spacing", "stack_scale_step", "haptic_feedback",
                         "hide_screenshot", "disable_selection", "hide_clear_all",
-                        "dock_enabled", "dock_apps" });
+                        "dock_enabled", "dock_apps", "dock_follow_shape" });
         c.addRow(new Object[] {
                 ModuleSettings.stackEnabled(ctx) ? 1 : 0, ModuleSettings.stackSpacing(ctx),
                 ModuleSettings.stackScaleStep(ctx), ModuleSettings.hapticFeedback(ctx) ? 1 : 0,
@@ -82,7 +84,8 @@ public final class OverviewContentProvider extends ContentProvider {
                 ModuleSettings.disableSelection(ctx) ? 1 : 0,
                 ModuleSettings.hideClearAll(ctx) ? 1 : 0,
                 ModuleSettings.dockEnabled(ctx) ? 1 : 0,
-                ModuleSettings.joinPackageList(ModuleSettings.dockApps(ctx)) });
+                ModuleSettings.joinPackageList(ModuleSettings.dockApps(ctx)),
+                ModuleSettings.dockFollowShape(ctx) ? 1 : 0 });
         return c;
     }
     @Override public String getType(Uri u) { return null; }

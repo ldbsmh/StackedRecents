@@ -23,7 +23,9 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Canvas;
 import android.graphics.Outline;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -112,7 +114,10 @@ final class RecentsDock {
     private static final int SIDE_MARGIN_DP = 12;
     private static final int BOTTOM_GAP_DP = 10;
 
+    private static final java.util.Set<DockView> DOCK_VIEWS =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<DockView, Boolean>());
     private static volatile boolean sDockEnabled = true;
+    private static volatile boolean sFollowIconShape = true;
     private static volatile String sAppsRaw = "";
     private static long sLastPrefRead;
 
@@ -130,6 +135,14 @@ final class RecentsDock {
             }
             hookActionsPositionAndInsets(cl);
             hookRecentsVisibility(recents);
+            try {
+                DockIcons.install(cl);
+                DockIconShape.install(cl);
+                DockIconShape.setOnChange(new Runnable() {
+                    @Override public void run() { invalidateIconShape(); }
+                });
+            } catch (Throwable ignored) {
+            }
             XposedBridge.log(TAG + "INSTALL_OK taskCountMethod="
                     + (sGetTaskViewCount != null));
         } catch (Throwable t) {
@@ -568,6 +581,7 @@ final class RecentsDock {
         try {
             LauncherSettings s = LauncherSettings.get(ctx);
             sDockEnabled = s.dockEnabled;
+            sFollowIconShape = s.dockFollowShape;
             sAppsRaw = s.dockApps == null ? "" : s.dockApps.trim();
         } catch (Throwable ignored) {
         }
@@ -624,6 +638,17 @@ final class RecentsDock {
         return new DockView(context);
     }
 
+    /** Called when the desktop icon shape changed: rebuild the dock icon row. */
+    private static void invalidateIconShape() {
+        for (DockView dock : DOCK_VIEWS) {
+            if (dock == null) continue;
+            try {
+                dock.reloadIconsForShape();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
@@ -670,6 +695,7 @@ final class RecentsDock {
 
         DockView(Context context) {
             super(context);
+            DOCK_VIEWS.add(this);
             float density = context.getResources().getDisplayMetrics().density;
             iconSize = Math.round(ICON_DP * density);
             gap = Math.round(GAP_DP * density);
@@ -737,6 +763,13 @@ final class RecentsDock {
             } catch (Throwable t) {
                 return false;
             }
+        }
+
+        /** Rebuild the icon row when the desktop icon shape changed (same apps). */
+        void reloadIconsForShape() {
+            String current = loadedApps;
+            loadedApps = "\u0000";
+            if (current != null) reloadIfChanged(current);
         }
 
         /** Rebuild the icon row when the setting changed (or on first fill). */
@@ -810,11 +843,17 @@ final class RecentsDock {
          * (container-highest) with the app artwork centred inside, so the dock reads as a row
          * of tactile buttons rather than floating bitmaps.
          */
-        /** One app icon: the app's own launcher artwork on the pill, like the native taskbar. */
+        /**
+         * One app icon: rendered by the launcher's own icon pipeline with the desktop icon shape
+         * (DockIcons.shaped), so it matches the workspace icon on any shape setting.
+         */
         private ImageView makeIcon(final Icon entry) {
             ImageView icon = new ImageView(getContext());
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            icon.setImageDrawable(entry.drawable);
+            Drawable iconDrawable = sFollowIconShape
+                    ? DockIcons.shaped(getContext(), entry.drawable)
+                    : entry.drawable;
+            icon.setImageDrawable(iconDrawable);
             icon.setContentDescription(entry.label);
             icon.setClickable(false);
             icon.setFocusable(false);
@@ -929,4 +968,5 @@ final class RecentsDock {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
         }
     }
+
 }

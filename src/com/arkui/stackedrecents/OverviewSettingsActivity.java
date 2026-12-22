@@ -228,6 +228,18 @@ public class OverviewSettingsActivity extends Activity {
                 }));
         group.addView(SettingsUi.divider(ctx));
 
+        group.addView(SettingsUi.toggleRow(ctx,
+                getString(R.string.dock_follow_shape_title),
+                getString(R.string.dock_follow_shape_sub),
+                ModuleSettings.dockFollowShape(ctx),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        ModuleSettings.setDockFollowShape(ctx, checked);
+                        LauncherSettings.invalidate();
+                    }
+                }));
+        group.addView(SettingsUi.divider(ctx));
+
         List<String> apps = ModuleSettings.dockApps(ctx);
         String sub = apps.isEmpty()
                 ? getString(R.string.dock_apps_empty)
@@ -417,6 +429,7 @@ public class OverviewSettingsActivity extends Activity {
         ModuleSettings.setDisableSelection(this, ModuleSettings.DEFAULT_DISABLE_SELECTION);
         ModuleSettings.setHideClearAll(this, ModuleSettings.DEFAULT_HIDE_CLEAR_ALL);
         ModuleSettings.setDockEnabled(this, ModuleSettings.DEFAULT_DOCK_ENABLED);
+        ModuleSettings.setDockFollowShape(this, ModuleSettings.DEFAULT_DOCK_FOLLOW_SHAPE);
         ModuleSettings.setDockApps(this, new ArrayList<String>());
         LauncherSettings.invalidate();
         rebuild();

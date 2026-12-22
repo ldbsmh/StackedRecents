@@ -19,6 +19,7 @@
  *   hide_clear_all           1/0   launcher_stack_hide_clear_all          default 1
  *   dock_enabled             1/0   launcher_stack_dock                    default 1
  *   dock_apps                comma separated package names         launcher_stack_dock_apps
+ *   dock_follow_shape        1/0   launcher_stack_dock_follow_shape   default 1
  */
 package com.arkui.stackedrecents;
 
@@ -49,6 +50,7 @@ public final class ModuleSettings {
     public static final String KEY_HIDE_CLEAR_ALL = "launcher_stack_hide_clear_all";
     public static final String KEY_DOCK = "launcher_stack_dock";
     public static final String KEY_DOCK_APPS = "launcher_stack_dock_apps";
+    public static final String KEY_DOCK_FOLLOW_SHAPE = "launcher_stack_dock_follow_shape";
 
     // File keys (shorter, stable, independent of the public Settings.System names)
     static final String F_STACK_ENABLED = "stack_enabled";
@@ -60,6 +62,7 @@ public final class ModuleSettings {
     static final String F_HIDE_CLEAR_ALL = "hide_clear_all";
     static final String F_DOCK = "dock_enabled";
     static final String F_DOCK_APPS = "dock_apps";
+    static final String F_DOCK_FOLLOW_SHAPE = "dock_follow_shape";
 
     // Defaults and ranges
     public static final boolean DEFAULT_STACK_ENABLED = true;
@@ -74,6 +77,7 @@ public final class ModuleSettings {
     public static final boolean DEFAULT_DISABLE_SELECTION = false;
     public static final boolean DEFAULT_HIDE_CLEAR_ALL = true;
     public static final boolean DEFAULT_DOCK_ENABLED = true;
+    public static final boolean DEFAULT_DOCK_FOLLOW_SHAPE = true;
     /** The dock pill fits exactly this many icons on the overview screen. */
     public static final int MAX_DOCK_APPS = 5;
 
@@ -232,6 +236,14 @@ public final class ModuleSettings {
         return getFlag(ctx, F_DOCK, KEY_DOCK, DEFAULT_DOCK_ENABLED);
     }
     public static void setDockEnabled(Context ctx, boolean v) { setFlag(ctx, F_DOCK, v); }
+
+    /** Dock icons follow the desktop icon shape (launcher's own icon renderer). */
+    public static boolean dockFollowShape(Context ctx) {
+        return getFlag(ctx, F_DOCK_FOLLOW_SHAPE, KEY_DOCK_FOLLOW_SHAPE, DEFAULT_DOCK_FOLLOW_SHAPE);
+    }
+    public static void setDockFollowShape(Context ctx, boolean v) {
+        setFlag(ctx, F_DOCK_FOLLOW_SHAPE, v);
+    }
 
     /** Package list in display order; empty means the built-in default set. Capped at 5. */
     public static List<String> dockApps(Context ctx) {

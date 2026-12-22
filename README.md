@@ -285,7 +285,11 @@ adb shell settings put system launcher_stack_popup_disable_selection 1
   上滑手势进行中不显示。离开概览后隐藏。
 - 样式：沿用原生 taskbar 的胶囊外观——半透明 Material 表面、全圆角端头，无投影。
 - 触摸：点击图标启动对应应用；在 Dock 上横向滑动仍然翻页任务卡。
-- 开关：`launcher_stack_dock`（默认 1）。
+- 图标形状：跟随桌面图标形状设置。图标由启动器自己的图标管线生成
+  （`LauncherIcons.createBadgedIconBitmap()` → `BitmapInfo.newIcon(ctx, flags, 桌面IconShape)`，
+  桌面 `IconShape` 取自 `ThemeManager.iconShapeData.value`），所以 QQ 这类 legacy 图标也能
+  正常套用形状。由 `launcher_stack_dock_follow_shape`（默认 1）控制。
+- 开关：`launcher_stack_dock`（默认 1）、`launcher_stack_dock_follow_shape`（默认 1）。
 
 ```
 adb shell settings put system launcher_stack_dock 1
@@ -313,6 +317,8 @@ src/com/arkui/stackedrecents/
   OverviewSettingsActivity.java  设置界面（开关 / 滑块 / Dock 应用选择）
   SettingsUi.java     设置界面的 Material 3 控件构建
   RecentsDock.java    多任务底部的固定应用 Dock（胶囊 + 应用图标 + 点击启动）
+  DockIcons.java      用启动器图标管线生成带桌面形状的 Dock 图标
+  DockIconShape.java  观察 ThemeManager.parseIconState，提供桌面 IconShape
 test/…/GeometryTest.java     249 项几何校验
 test/…/SettleTest.java       12 项抖动抑制校验
 test/…/OrientationTest.java  34 项主轴与配置校验
