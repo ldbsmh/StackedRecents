@@ -548,14 +548,11 @@ public final class StackGeometry {
         if (!force && now - sLastPrefRead < 1000L) return;
         sLastPrefRead = now;
         try {
-            sEnabled = Settings.System.getInt(ctx.getContentResolver(), KEY_ENABLED, 1) != 0;
-            int spacing = Settings.System.getInt(ctx.getContentResolver(), KEY_SPACING, 28);
-            int scaleStep = Settings.System.getInt(
-                    ctx.getContentResolver(), KEY_SCALE_STEP, 25);
-            sSpacing = bound(spacing / 100f, 0.05f, 0.80f);
-            sScaleStep = bound(scaleStep / 1000f, 0.001f, 0.10f);
-            sHapticFeedback = Settings.System.getInt(ctx.getContentResolver(),
-                    KEY_HAPTIC_FEEDBACK, HAPTIC_FEEDBACK_DEFAULT) != 0;
+            LauncherSettings s = LauncherSettings.get(ctx);
+            sEnabled = s.stackEnabled;
+            sSpacing = bound(s.stackSpacingPercent / 100f, 0.05f, 0.80f);
+            sScaleStep = bound(s.stackScaleStepPermille / 1000f, 0.001f, 0.10f);
+            sHapticFeedback = s.hapticFeedback;
         } catch (Throwable t) {
             sEnabled = true;
         }

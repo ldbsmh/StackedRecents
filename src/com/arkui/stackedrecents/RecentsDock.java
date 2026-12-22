@@ -566,9 +566,9 @@ final class RecentsDock {
         if (now - sLastPrefRead < PREF_READ_INTERVAL_MS) return;
         sLastPrefRead = now;
         try {
-            sDockEnabled = Settings.System.getInt(ctx.getContentResolver(), SETTING_DOCK, 1) != 0;
-            String apps = Settings.System.getString(ctx.getContentResolver(), SETTING_APPS);
-            sAppsRaw = apps == null ? "" : apps.trim();
+            LauncherSettings s = LauncherSettings.get(ctx);
+            sDockEnabled = s.dockEnabled;
+            sAppsRaw = s.dockApps == null ? "" : s.dockApps.trim();
         } catch (Throwable ignored) {
         }
     }

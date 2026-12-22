@@ -6,6 +6,16 @@
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37" />
 
+    <!-- The dock app picker lists every launchable app; Android 11+ package visibility would
+         otherwise return only a handful (the apps this module itself targets). -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <!-- The xposed* meta-data must live inside <application>; on <manifest> they are ignored
          and the APK never appears in the LSPosed module list. -->
     <application

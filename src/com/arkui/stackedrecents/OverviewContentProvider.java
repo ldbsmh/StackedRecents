@@ -25,6 +25,16 @@ public final class OverviewContentProvider extends ContentProvider {
     public static final String METHOD_READ = "read";
     public static final String KEY_SCALE = "scale";
     public static final String KEY_SHIFT = "shift";
+    // Unified settings snapshot (see ModuleSettings)
+    public static final String KEY_STACK_ENABLED = "stack_enabled";
+    public static final String KEY_STACK_SPACING = "stack_spacing";
+    public static final String KEY_STACK_SCALE_STEP = "stack_scale_step";
+    public static final String KEY_HAPTIC = "haptic_feedback";
+    public static final String KEY_HIDE_SCREENSHOT = "hide_screenshot";
+    public static final String KEY_DISABLE_SELECTION = "disable_selection";
+    public static final String KEY_HIDE_CLEAR_ALL = "hide_clear_all";
+    public static final String KEY_DOCK = "dock_enabled";
+    public static final String KEY_DOCK_APPS = "dock_apps";
 
     @Override public boolean onCreate() { return true; }
 
@@ -33,11 +43,18 @@ public final class OverviewContentProvider extends ContentProvider {
         if (ctx == null) return null;
         if (!METHOD_READ.equals(method)) throw new IllegalArgumentException("method");
         if (!isAllowedCaller(ctx)) throw new SecurityException("not allowed");
-        int scale = OverviewSettings.getCardScalePercent(ctx);
-        int shift = OverviewSettings.getCardShiftDp(ctx);
         Bundle result = new Bundle();
-        result.putInt(KEY_SCALE, scale);
-        result.putInt(KEY_SHIFT, shift);
+        result.putInt(KEY_SCALE, ModuleSettings.cardScale(ctx));
+        result.putInt(KEY_SHIFT, ModuleSettings.cardShift(ctx));
+        result.putBoolean(KEY_STACK_ENABLED, ModuleSettings.stackEnabled(ctx));
+        result.putInt(KEY_STACK_SPACING, ModuleSettings.stackSpacing(ctx));
+        result.putInt(KEY_STACK_SCALE_STEP, ModuleSettings.stackScaleStep(ctx));
+        result.putBoolean(KEY_HAPTIC, ModuleSettings.hapticFeedback(ctx));
+        result.putBoolean(KEY_HIDE_SCREENSHOT, ModuleSettings.hideScreenshot(ctx));
+        result.putBoolean(KEY_DISABLE_SELECTION, ModuleSettings.disableSelection(ctx));
+        result.putBoolean(KEY_HIDE_CLEAR_ALL, ModuleSettings.hideClearAll(ctx));
+        result.putBoolean(KEY_DOCK, ModuleSettings.dockEnabled(ctx));
+        result.putString(KEY_DOCK_APPS, ModuleSettings.joinPackageList(ModuleSettings.dockApps(ctx)));
         return result;
     }
 
@@ -57,11 +74,19 @@ public final class OverviewContentProvider extends ContentProvider {
     @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) {
         android.content.Context ctx = getContext();
         if (ctx == null || !isAllowedCaller(ctx)) return null;
-        int scale = OverviewSettings.getCardScalePercent(ctx);
-        int shift = OverviewSettings.getCardShiftDp(ctx);
         android.database.MatrixCursor c = new android.database.MatrixCursor(
-                new String[] { "card_scale_percent", "card_shift_dp" });
-        c.addRow(new Object[] { scale, shift });
+                new String[] { "card_scale_percent", "card_shift_dp", "stack_enabled",
+                        "stack_spacing", "stack_scale_step", "haptic_feedback",
+                        "hide_screenshot", "disable_selection", "hide_clear_all",
+                        "dock_enabled", "dock_apps" });
+        c.addRow(new Object[] { ModuleSettings.cardScale(ctx), ModuleSettings.cardShift(ctx),
+                ModuleSettings.stackEnabled(ctx) ? 1 : 0, ModuleSettings.stackSpacing(ctx),
+                ModuleSettings.stackScaleStep(ctx), ModuleSettings.hapticFeedback(ctx) ? 1 : 0,
+                ModuleSettings.hideScreenshot(ctx) ? 1 : 0,
+                ModuleSettings.disableSelection(ctx) ? 1 : 0,
+                ModuleSettings.hideClearAll(ctx) ? 1 : 0,
+                ModuleSettings.dockEnabled(ctx) ? 1 : 0,
+                ModuleSettings.joinPackageList(ModuleSettings.dockApps(ctx)) });
         return c;
     }
     @Override public String getType(Uri u) { return null; }

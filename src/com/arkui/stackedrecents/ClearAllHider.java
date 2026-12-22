@@ -69,7 +69,7 @@ public final class ClearAllHider {
         if (now - sHideReadAt < HIDE_CACHE_MS) return sHide;
         sHideReadAt = now;
         try {
-            sHide = Settings.System.getInt(ctx.getContentResolver(), KEY_HIDE, 1) != 0;
+            sHide = LauncherSettings.get(ctx).hideClearAll;
         } catch (Throwable t) {
             sHide = true;
         }

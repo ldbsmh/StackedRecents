@@ -7,12 +7,45 @@
         <item>com.google.android.apps.nexuslauncher</item>
     </string-array>
 
-    <!-- Settings UI: overview card size / shift -->
-    <string name="overview_section_title">最近任务卡片</string>
-    <string name="overview_section_summary">可单独使用，不依赖堆叠模式。修改后重启 Pixel 启动器生效。</string>
+    <!-- Settings -->
+    <string name="settings_title">Stacked Recents 设置</string>
+    <string name="settings_summary">修改后重启 Pixel 启动器生效</string>
+    <string name="settings_restart_button">重启 Pixel 启动器</string>
+
+    <string name="section_stack">堆叠最近任务</string>
+    <string name="stack_enable_title">启用堆叠桌面</string>
+    <string name="stack_enable_sub">取消勾选后恢复系统原生轮播</string>
+    <string name="stack_spacing_title">层间距</string>
+    <string name="stack_scale_step_title">每层缩放递减</string>
+    <string name="stack_haptic_title">滑动切换卡片时震动</string>
+    <string name="stack_haptic_sub">默认关闭</string>
+
+    <string name="section_overview">最近任务卡片</string>
     <string name="overview_card_scale_label">卡片大小</string>
     <string name="overview_card_shift_label">卡片下移</string>
     <string name="overview_scale_value">%1$d%%（原生 70%%）</string>
     <string name="overview_shift_value">%1$d dp（原生 0 dp）</string>
     <string name="overview_reset_label">恢复默认</string>
+
+    <string name="section_popup">最近任务操作按钮</string>
+    <string name="hide_screenshot_title">隐藏「屏幕截图」按钮</string>
+    <string name="hide_screenshot_sub">隐藏最近任务概览下方的截图按钮</string>
+    <string name="disable_selection_title">隐藏「选择」按钮</string>
+    <string name="disable_selection_sub">并同时关闭预览上的文字/图片选择</string>
+    <string name="hide_clear_all_title">隐藏「全部清除」按钮</string>
+    <string name="hide_clear_all_sub">隐藏最左侧的全部清除按钮</string>
+
+    <string name="section_dock">多任务 Dock</string>
+    <string name="dock_enable_title">启用 Dock 栏</string>
+    <string name="dock_enable_sub">在多任务界面底部显示固定应用 Dock</string>
+    <string name="dock_apps_title">Dock 应用</string>
+    <string name="dock_apps_sub">已选 %1$d 个应用，点击选择</string>
+    <string name="dock_apps_empty">未选择，使用默认应用</string>
+
+    <string name="dock_picker_title">选择 Dock 应用</string>
+    <string name="dock_picker_confirm">确定</string>
+    <string name="dock_picker_cancel">取消</string>
+    <string name="dock_picker_reset">恢复默认</string>
+
+    <string name="restart_failed">无法重启启动器，请手动重启 Pixel 启动器</string>
 </resources>

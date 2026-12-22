@@ -75,11 +75,9 @@ final class RecentsExtras {
     /** Read the two switches. Called on every update() (same cadence as stack prefs). */
     static void readPrefs(android.content.Context ctx) {
         try {
-            android.content.ContentResolver cr = ctx.getContentResolver();
-            sRemoveScreenshot = android.provider.Settings.System.getInt(
-                    cr, KEY_REMOVE_SCREENSHOT, 0) != 0;
-            sDisableSelection = android.provider.Settings.System.getInt(
-                    cr, KEY_DISABLE_SELECTION, 0) != 0;
+            LauncherSettings s = LauncherSettings.get(ctx);
+            sRemoveScreenshot = s.hideScreenshot;
+            sDisableSelection = s.disableSelection;
         } catch (Throwable ignored) {
             sRemoveScreenshot = false;
             sDisableSelection = false;
