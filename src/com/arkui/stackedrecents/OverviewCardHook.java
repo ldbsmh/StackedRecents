@@ -49,6 +49,7 @@ final class OverviewCardHook {
     private static volatile int sDp = OverviewSettings.DEFAULT_CARD_SHIFT_DP;
     /** Last values pushed into the launcher layout; a change asks the RecentsView to re-layout. */
     private static volatile float sAppliedScale = 1f;
+    private static Class<?> sRecentsViewClass;
     private static volatile int sAppliedShiftPx = 0;
 
     private OverviewCardHook() {}
@@ -56,6 +57,7 @@ final class OverviewCardHook {
     static void install(ClassLoader cl) throws Throwable {
         final Class<?> recentsViewClass = XposedHelpers.findClass(
                 "com.android.quickstep.views.RecentsView", cl);
+        sRecentsViewClass = recentsViewClass;
 
         // getTaskSize(Rect) is called from updateSizeAndPadding() (on every layout/orientation
         // change), getMaxScaleForFullScreen() and OverviewState.getWorkspaceScaleAndTranslation().
@@ -85,6 +87,24 @@ final class OverviewCardHook {
                         }
                     }
                 });
+
+        // getTaskSize is only called from updateSizeAndPadding / getMaxScaleForFullScreen.
+        // Entering the overview again (with a changed setting) does not necessarily call it, so
+        // a change would otherwise only take effect after a launcher restart. updateCurveProperties
+        // runs on every page scroll / overview frame: use it as the cheap "something happened"
+        // trigger for the once-per-second pref read (and the updateSizeAndPadding call it makes
+        // when the value actually changed).
+        HookTransactions.findAndHookMethod(recentsViewClass, "updateCurveProperties",
+                new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        try {
+                            if (p.getThrowable() != null) return;
+                            View recents = (View) p.thisObject;
+                            refresh(recents.getContext(), recents);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
     }
 
     /** Re-read both prefs at most once per second, same cadence as StackGeometry.readPrefs. */
@@ -105,9 +125,26 @@ final class OverviewCardHook {
                 boolean firstRead = sAppliedScale == 1f && sAppliedShiftPx == 0;
                 sAppliedScale = sScale;
                 sAppliedShiftPx = sShiftPx;
-                // A value changed while the launcher is running: force the RecentsView to
-                // recompute its size/padding now instead of waiting for the next gesture.
-                if (!firstRead) recents.requestLayout();
+                // A value changed while the launcher is running: re-run the full size
+                // computation, not just requestLayout(). updateSizeAndPadding() is what reads
+                // getTaskSize (the rect this hook shrinks) and derives mTaskWidth/mTaskHeight,
+                // the pager padding and each TaskView's layout size from it. Without it the
+                // outline changes but the card content keeps the old size until the next
+                // launcher restart.
+                if (!firstRead) {
+                    // updateSizeAndPadding() is private on RecentsView; the running object is a
+                    // LauncherRecentsView subclass, so callMethod(runtime class) cannot see it.
+                    // Resolve it on RecentsView itself and invoke against the instance.
+                    try {
+                        Class<?> type = sRecentsViewClass != null
+                                ? sRecentsViewClass : recents.getClass();
+                        java.lang.reflect.Method m = type.getDeclaredMethod("updateSizeAndPadding");
+                        m.setAccessible(true);
+                        m.invoke(recents);
+                    } catch (Throwable ignored) {
+                    }
+                    recents.requestLayout();
+                }
             }
         } catch (Throwable t) {
             sScale = 1f;
