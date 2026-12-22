@@ -62,9 +62,30 @@ final class DockIcons {
      */
     private static Drawable circleMasked(Context ctx, Drawable drawable, int size) {
         try {
-            if (!(drawable instanceof android.graphics.drawable.AdaptiveIconDrawable)) return null;
+            android.graphics.drawable.Drawable circleSource = drawable;
+            if (!(circleSource instanceof android.graphics.drawable.AdaptiveIconDrawable)) {
+                // Legacy (non-adaptive) icon, e.g. QQ's white-square PNG: wrap it into an
+                // AdaptiveIconDrawable the way the launcher does (white background + icon
+                // foreground); the circle compose below then cuts the white square to a circle.
+                ClassLoader cl = sLoader != null ? sLoader : ctx.getClassLoader();
+                Class<?> factory = XposedHelpers.findClass(L3 + "icons.BaseIconFactory", cl);
+                Class<?> optionsClass = XposedHelpers.findClass(
+                        L3 + "icons.BaseIconFactory$IconOptions", cl);
+                Object options = optionsClass.newInstance();
+                java.lang.reflect.Method wrap = null;
+                for (java.lang.reflect.Method m : factory.getMethods()) {
+                    if ("wrapToAdaptiveIcon".equals(m.getName()) && m.getParameterCount() == 2) {
+                        wrap = m;
+                        break;
+                    }
+                }
+                if (wrap == null) return null;
+                Object wrapped = wrap.invoke(null, circleSource, options);
+                if (!(wrapped instanceof android.graphics.drawable.AdaptiveIconDrawable)) return null;
+                circleSource = (android.graphics.drawable.Drawable) wrapped;
+            }
             android.graphics.drawable.AdaptiveIconDrawable ai =
-                    (android.graphics.drawable.AdaptiveIconDrawable) drawable;
+                    (android.graphics.drawable.AdaptiveIconDrawable) circleSource;
             android.graphics.drawable.Drawable fg = ai.getForeground();
             android.graphics.drawable.Drawable bg = ai.getBackground();
             if (fg == null && bg == null) return null;
@@ -153,17 +174,11 @@ final class DockIcons {
                 Object shape = DockIconShape.desktopIconShape(ctx);
                 return newIcon(bitmapInfo, ctx, shape, fallback);
             }
-            // Follow-shape off: the launcher's default is a circle. But on this Android version
-            // the system icon mask (config_icon_mask) is the user's desktop shape, so the bitmap
-            // built above is already cut to the desktop shape. Re-mask the AdaptiveIconDrawable
-            // to a circle (the launcher's default) and rebuild the BitmapInfo from it.
+            // Follow-shape off: the launcher's default is a circle. On this Android version the
+            // system icon mask is the user's desktop shape, so a plain render keeps it; compose
+            // the icon into a circle-clipped bitmap instead (both adaptive and legacy icons).
             Drawable circleDrawable = circleMasked(ctx, fallback, size);
-            if (circleDrawable != null) {
-                // The circle bitmap is the complete icon already; no further masking wanted.
-                return circleDrawable;
-            }
-            // Non-adaptive drawable (legacy bitmap): it has no mask to replace, use it as is.
-            return fallback;
+            return circleDrawable != null ? circleDrawable : fallback;
         } catch (Throwable t) {
             XposedBridge.log(TAG + "SHAPED_ICON_FAILED " + t);
             return fallback;
