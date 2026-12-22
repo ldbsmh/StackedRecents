@@ -64,6 +64,12 @@ final class RecentsExtras {
     static void install(ClassLoader cl) {
         hookDisableSelection(cl);
         hookOverviewActions(cl);
+        // Dock setup is independent and has no required native hook signatures.
+        try {
+            RecentsDock.install(cl);
+        } catch (Throwable t) {
+            XposedBridge.log("[StackedRecents][RecentsDock] INSTALL_FAILED " + t);
+        }
     }
 
     /** Read the two switches. Called on every update() (same cadence as stack prefs). */

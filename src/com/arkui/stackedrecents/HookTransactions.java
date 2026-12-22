@@ -28,6 +28,14 @@ final class HookTransactions {
         return transaction;
     }
 
+    /** Hook an already-resolved method inside the current transaction. */
+    static XC_MethodHook.Unhook hookMethod(java.lang.reflect.Member method,
+            XC_MethodHook callback) {
+        XC_MethodHook.Unhook unhook = XposedBridge.hookMethod(method, callback);
+        track(unhook);
+        return unhook;
+    }
+
     static XC_MethodHook.Unhook findAndHookMethod(Class<?> clazz, String method,
             Object... parameterTypesAndCallback) {
         XC_MethodHook.Unhook unhook = XposedHelpers.findAndHookMethod(

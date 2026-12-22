@@ -304,6 +304,29 @@ adb shell settings put system launcher_stack_popup_disable_selection 1
 
 ---
 
+## 多任务 Dock（dock 分支）
+
+在多任务 / 概览界面底部加一条固定应用的 Dock（圆角半透明胶囊 + 一排应用图标），
+寄存在 `NexusOverviewActionsView`，随概览窗口显示、隐藏，**不在主界面显示**。
+
+- 内容：固定应用列表。默认 `电话 / 信息 / 相机 / 时钟 / Chrome`，也可用
+  `Settings.System` 的 `launcher_stack_dock_apps`（逗号分隔包名）自定义。
+- 显隐：只在 launcher 处于 `OVERVIEW` 状态时显示（状态一进入就出现，不等到动画结束）；
+  上滑手势进行中不显示。离开概览后隐藏。
+- 样式：沿用原生 taskbar 的胶囊外观——半透明 Material 表面、全圆角端头，无投影。
+- 触摸：点击图标启动对应应用；在 Dock 上横向滑动仍然翻页任务卡。
+- 开关：`launcher_stack_dock`（默认 1）。
+
+```
+adb shell settings put system launcher_stack_dock 1
+adb shell settings put system launcher_stack_dock_apps com.android.chrome,com.google.android.dialer
+```
+
+相关常量：`launcher_stack_dock`、`launcher_stack_dock_apps`；hook 入口在
+`RecentsExtras.install`（挂 Dock）和 `StackGeometry.update`（刷新 Dock 位置/显隐）。
+
+---
+
 ## 目录
 
 ```
@@ -318,6 +341,7 @@ src/com/arkui/stackedrecents/
   OverviewRect.java         上述的纯几何（无 Android 依赖，可 JVM 测试）
   OverviewSettings.java     Settings.System 读写与范围钳制
   OverviewSettingsActivity.java  设置界面（两张 SeekBar + 恢复默认）
+  RecentsDock.java    多任务底部的固定应用 Dock（胶囊 + 应用图标 + 点击启动）
 test/…/GeometryTest.java     249 项几何校验
 test/…/SettleTest.java       12 项抖动抑制校验
 test/…/OrientationTest.java  34 项主轴与配置校验

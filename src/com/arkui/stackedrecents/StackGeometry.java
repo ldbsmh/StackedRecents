@@ -578,6 +578,9 @@ public final class StackGeometry {
             DRAW_ORDER_CACHE.put(group, buildTaskDrawingOrder(group, group.getChildCount()));
 
             boolean active = sEnabled && isEligible(recents);
+            // Dock is only visible while this module's stacked overview is active. It is hosted
+            // outside RecentsView, so this cannot affect TaskView drawing order or transforms.
+            RecentsDock.onRecentsUpdated(recents, active);
             boolean wasActive = sStackActive;
             sStackActive = active;
             if (active != wasActive) {
