@@ -768,6 +768,12 @@ final class RecentsDock {
                 }
             }
             if (wanted.isEmpty()) wanted.addAll(Arrays.asList(DEFAULT_PACKAGES));
+            // The pill fits exactly five icons; the settings UI caps the picker to the same
+            // number, this is the second line of defence so a hand-edited settings file cannot
+            // push the dock off screen.
+            if (wanted.size() > ModuleSettings.MAX_DOCK_APPS) {
+                wanted = new ArrayList<>(wanted.subList(0, ModuleSettings.MAX_DOCK_APPS));
+            }
             for (String pkg : wanted) {
                 try {
                     ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
@@ -786,7 +792,7 @@ final class RecentsDock {
                         String pkg = info.activityInfo.packageName;
                         if (pkg.equals(self) || containsPackage(pkg)) continue;
                         icons.add(new Icon(pkg, info.loadIcon(pm), info.loadLabel(pm)));
-                        if (icons.size() == 5) break;
+                        if (icons.size() == ModuleSettings.MAX_DOCK_APPS) break;
                     }
                 } catch (RuntimeException t) {
                     XposedBridge.log(TAG + "FALLBACK_FAILED " + t);

@@ -32,6 +32,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -293,19 +294,51 @@ public class OverviewSettingsActivity extends Activity {
             }
         }
 
+        // Selected apps are pinned to the top of the list, in the order they were chosen.
+        final List<String> chosenOrder = new ArrayList<>(chosen);
+        final List<String> allNames = new ArrayList<>();
+        for (AppEntry e : entries) allNames.add(e.packageName);
+        final List<String> ordered = ModuleSettings.orderWithSelectedFirst(allNames, chosenOrder);
+
         LinearLayout list = new LinearLayout(ctx);
         list.setOrientation(LinearLayout.VERTICAL);
 
-        for (final AppEntry entry : entries) {
-            View row = SettingsUi.appRow(ctx, entry.icon, entry.label, entry.packageName,
-                    chosen.contains(entry.packageName),
-                    new CompoundButton.OnCheckedChangeListener() {
-                        @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
-                            if (checked) chosen.add(entry.packageName);
-                            else chosen.remove(entry.packageName);
+        final TextView hint = new TextView(ctx);
+        hint.setTextColor(SettingsUi.textSecondary(ctx));
+        hint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setPadding(SettingsUi.dp(ctx, 6), SettingsUi.dp(ctx, 2),
+                SettingsUi.dp(ctx, 6), SettingsUi.dp(ctx, 6));
+        hint.setText(getString(R.string.dock_picker_limit, chosen.size(),
+                ModuleSettings.MAX_DOCK_APPS));
+        list.addView(hint);
+
+        for (int oi = 0; oi < ordered.size(); oi++) {
+            final AppEntry entry = entryFor(entries, ordered.get(oi));
+            if (entry == null) continue;
+            final CheckBox box = new CheckBox(ctx);
+            box.setChecked(chosen.contains(entry.packageName));
+            box.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
+                    if (checked) {
+                        if (chosen.contains(entry.packageName)) return;
+                        if (chosen.size() >= ModuleSettings.MAX_DOCK_APPS) {
+                            // Cap reached: undo the tick and tell the user why.
+                            b.setChecked(false);
+                            Toast.makeText(ctx, getString(R.string.dock_picker_limit,
+                                    chosen.size(), ModuleSettings.MAX_DOCK_APPS),
+                                    Toast.LENGTH_SHORT).show();
+                            return;
                         }
-                    });
-            list.addView(row);
+                        chosen.add(entry.packageName);
+                    } else {
+                        chosen.remove(entry.packageName);
+                    }
+                    hint.setText(getString(R.string.dock_picker_limit, chosen.size(),
+                            ModuleSettings.MAX_DOCK_APPS));
+                }
+            });
+            list.addView(SettingsUi.appRow(ctx, entry.icon, entry.label,
+                    entry.packageName, box));
         }
 
         ScrollView scroll = new ScrollView(ctx);
@@ -340,6 +373,13 @@ public class OverviewSettingsActivity extends Activity {
                             }
                         })
                 .show();
+    }
+
+    private static AppEntry entryFor(List<AppEntry> entries, String packageName) {
+        for (AppEntry e : entries) {
+            if (e.packageName.equals(packageName)) return e;
+        }
+        return null;
     }
 
     private static final class AppEntry {

@@ -46,6 +46,7 @@
     <string name="dock_picker_confirm">确定</string>
     <string name="dock_picker_cancel">取消</string>
     <string name="dock_picker_reset">恢复默认</string>
+    <string name="dock_picker_limit">已选 %1$d / %2$d 个应用</string>
 
     <string name="restart_failed">无法重启启动器，请手动重启 Pixel 启动器</string>
 </resources>

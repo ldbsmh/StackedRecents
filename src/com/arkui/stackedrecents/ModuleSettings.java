@@ -80,6 +80,8 @@ public final class ModuleSettings {
     public static final boolean DEFAULT_DISABLE_SELECTION = false;
     public static final boolean DEFAULT_HIDE_CLEAR_ALL = true;
     public static final boolean DEFAULT_DOCK_ENABLED = true;
+    /** The dock pill fits exactly this many icons on the overview screen. */
+    public static final int MAX_DOCK_APPS = 5;
     public static final int MIN_CARD_SCALE = 70;
     public static final int MAX_CARD_SCALE = 130;
     public static final int DEFAULT_CARD_SCALE = 100;
@@ -243,13 +245,40 @@ public final class ModuleSettings {
     }
     public static void setDockEnabled(Context ctx, boolean v) { setFlag(ctx, F_DOCK, v); }
 
-    /** Package list in display order; empty means the built-in default set. */
+    /** Package list in display order; empty means the built-in default set. Capped at 5. */
     public static List<String> dockApps(Context ctx) {
         String raw = getString(ctx, F_DOCK_APPS, KEY_DOCK_APPS, "");
-        return parsePackageList(raw);
+        List<String> apps = parsePackageList(raw);
+        if (apps.size() > MAX_DOCK_APPS) {
+            return new ArrayList<>(apps.subList(0, MAX_DOCK_APPS));
+        }
+        return apps;
     }
     public static void setDockApps(Context ctx, List<String> packages) {
-        setString(ctx, F_DOCK_APPS, joinPackageList(packages));
+        List<String> capped = packages == null ? new ArrayList<String>() : packages;
+        if (capped.size() > MAX_DOCK_APPS) {
+            capped = new ArrayList<>(capped.subList(0, MAX_DOCK_APPS));
+        }
+        setString(ctx, F_DOCK_APPS, joinPackageList(capped));
+    }
+
+    /**
+     * Put the already-selected apps first (in their chosen order), keeping the rest of the
+     * list after them. Used by the app picker so checked entries are pinned to the top.
+     */
+    public static List<String> orderWithSelectedFirst(List<String> all, List<String> selected) {
+        List<String> out = new ArrayList<>();
+        if (selected != null) {
+            for (String pkg : selected) {
+                if (pkg != null && !out.contains(pkg)) out.add(pkg);
+            }
+        }
+        if (all != null) {
+            for (String pkg : all) {
+                if (pkg != null && !out.contains(pkg)) out.add(pkg);
+            }
+        }
+        return out;
     }
 
     public static int cardScale(Context ctx) {

@@ -281,10 +281,9 @@ final class SettingsUi {
         return tv;
     }
 
-    /** An app row in the picker: icon, label, package, checkbox. */
+    /** An app row in the picker: icon, label, package, and a caller-supplied checkbox. */
     static View appRow(Context ctx, android.graphics.drawable.Drawable icon, String label,
-            String packageName, boolean checked,
-            CompoundButton.OnCheckedChangeListener listener) {
+            String packageName, final android.widget.CheckBox box) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -315,15 +314,12 @@ final class SettingsUi {
         textColumn.addView(pkgView);
         row.addView(textColumn);
 
-        android.widget.CheckBox cb = new android.widget.CheckBox(ctx);
-        cb.setChecked(checked);
-        cb.setOnCheckedChangeListener(listener);
-        row.addView(cb, new LinearLayout.LayoutParams(
+        row.addView(box, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         row.setClickable(true);
         row.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { cb.setChecked(!cb.isChecked()); }
+            @Override public void onClick(View v) { box.setChecked(!box.isChecked()); }
         });
         return row;
     }
