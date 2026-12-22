@@ -91,7 +91,6 @@ public class OverviewSettingsActivity extends Activity {
         mContent.addView(summary);
 
         buildStackSection();
-        buildCardSection();
         buildPopupSection();
         buildDockSection();
 
@@ -165,45 +164,6 @@ public class OverviewSettingsActivity extends Activity {
                         LauncherSettings.invalidate();
                     }
                 }));
-
-        mContent.addView(group);
-    }
-
-    // ------------------------------------------------------------------ card section
-
-    private void buildCardSection() {
-        final Context ctx = this;
-        mContent.addView(SettingsUi.groupTitle(ctx, getString(R.string.section_overview)));
-        LinearLayout group = SettingsUi.group(ctx);
-
-        SettingsUi.SliderRow scale = SettingsUi.sliderRow(ctx,
-                getString(R.string.overview_card_scale_label),
-                ModuleSettings.cardScale(ctx),
-                ModuleSettings.MIN_CARD_SCALE, ModuleSettings.MAX_CARD_SCALE,
-                getString(R.string.overview_scale_value, ModuleSettings.cardScale(ctx)), null);
-        scale.onValueChanged = new SettingsUi.SliderRow.ValueCallback() {
-            @Override public void onValue(int value) {
-                scale.setText(getString(R.string.overview_scale_value, value));
-                ModuleSettings.setCardScale(ctx, value);
-                LauncherSettings.invalidate();
-            }
-        };
-        group.addView(scale.view);
-        group.addView(SettingsUi.divider(ctx));
-
-        SettingsUi.SliderRow shift = SettingsUi.sliderRow(ctx,
-                getString(R.string.overview_card_shift_label),
-                ModuleSettings.cardShift(ctx),
-                ModuleSettings.MIN_CARD_SHIFT, ModuleSettings.MAX_CARD_SHIFT,
-                getString(R.string.overview_shift_value, ModuleSettings.cardShift(ctx)), null);
-        shift.onValueChanged = new SettingsUi.SliderRow.ValueCallback() {
-            @Override public void onValue(int value) {
-                shift.setText(getString(R.string.overview_shift_value, value));
-                ModuleSettings.setCardShift(ctx, value);
-                LauncherSettings.invalidate();
-            }
-        };
-        group.addView(shift.view);
 
         mContent.addView(group);
     }
@@ -458,8 +418,6 @@ public class OverviewSettingsActivity extends Activity {
         ModuleSettings.setHideClearAll(this, ModuleSettings.DEFAULT_HIDE_CLEAR_ALL);
         ModuleSettings.setDockEnabled(this, ModuleSettings.DEFAULT_DOCK_ENABLED);
         ModuleSettings.setDockApps(this, new ArrayList<String>());
-        ModuleSettings.setCardScale(this, ModuleSettings.DEFAULT_CARD_SCALE);
-        ModuleSettings.setCardShift(this, ModuleSettings.DEFAULT_CARD_SHIFT);
         LauncherSettings.invalidate();
         rebuild();
     }

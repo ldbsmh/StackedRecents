@@ -28,8 +28,6 @@ public final class LauncherSettings {
     public boolean hideClearAll = true;
     public boolean dockEnabled = true;
     public String dockApps = "";
-    public int cardScalePercent = 100;
-    public int cardShiftDp = 0;
 
     private static volatile LauncherSettings sCurrent;
     private static volatile long sLastRead;
@@ -61,10 +59,6 @@ public final class LauncherSettings {
         } catch (Throwable ignored) {
         }
         if (snapshot != null) {
-            out.cardScalePercent = clamp(snapshot.getInt(OverviewContentProvider.KEY_SCALE,
-                    out.cardScalePercent), ModuleSettings.MIN_CARD_SCALE, ModuleSettings.MAX_CARD_SCALE);
-            out.cardShiftDp = clamp(snapshot.getInt(OverviewContentProvider.KEY_SHIFT,
-                    out.cardShiftDp), ModuleSettings.MIN_CARD_SHIFT, ModuleSettings.MAX_CARD_SHIFT);
             out.stackEnabled = snapshot.getBoolean(OverviewContentProvider.KEY_STACK_ENABLED,
                     out.stackEnabled);
             out.stackSpacingPercent = clamp(snapshot.getInt(
@@ -111,12 +105,6 @@ public final class LauncherSettings {
             String apps = android.provider.Settings.System.getString(
                     ctx.getContentResolver(), ModuleSettings.KEY_DOCK_APPS);
             out.dockApps = apps == null ? "" : apps.trim();
-            out.cardScalePercent = clamp(android.provider.Settings.System.getInt(
-                    ctx.getContentResolver(), ModuleSettings.KEY_CARD_SCALE, 100),
-                    ModuleSettings.MIN_CARD_SCALE, ModuleSettings.MAX_CARD_SCALE);
-            out.cardShiftDp = clamp(android.provider.Settings.System.getInt(
-                    ctx.getContentResolver(), ModuleSettings.KEY_CARD_SHIFT, 0),
-                    ModuleSettings.MIN_CARD_SHIFT, ModuleSettings.MAX_CARD_SHIFT);
         } catch (Throwable ignored) {
         }
         return out;

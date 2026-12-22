@@ -23,8 +23,6 @@ public final class OverviewContentProvider extends ContentProvider {
     public static final String AUTHORITY = "com.arkui.stackedrecents.overview";
     public static final Uri URI = Uri.parse("content://" + AUTHORITY);
     public static final String METHOD_READ = "read";
-    public static final String KEY_SCALE = "scale";
-    public static final String KEY_SHIFT = "shift";
     // Unified settings snapshot (see ModuleSettings)
     public static final String KEY_STACK_ENABLED = "stack_enabled";
     public static final String KEY_STACK_SPACING = "stack_spacing";
@@ -44,8 +42,6 @@ public final class OverviewContentProvider extends ContentProvider {
         if (!METHOD_READ.equals(method)) throw new IllegalArgumentException("method");
         if (!isAllowedCaller(ctx)) throw new SecurityException("not allowed");
         Bundle result = new Bundle();
-        result.putInt(KEY_SCALE, ModuleSettings.cardScale(ctx));
-        result.putInt(KEY_SHIFT, ModuleSettings.cardShift(ctx));
         result.putBoolean(KEY_STACK_ENABLED, ModuleSettings.stackEnabled(ctx));
         result.putInt(KEY_STACK_SPACING, ModuleSettings.stackSpacing(ctx));
         result.putInt(KEY_STACK_SCALE_STEP, ModuleSettings.stackScaleStep(ctx));
@@ -75,11 +71,11 @@ public final class OverviewContentProvider extends ContentProvider {
         android.content.Context ctx = getContext();
         if (ctx == null || !isAllowedCaller(ctx)) return null;
         android.database.MatrixCursor c = new android.database.MatrixCursor(
-                new String[] { "card_scale_percent", "card_shift_dp", "stack_enabled",
+                new String[] { "stack_enabled",
                         "stack_spacing", "stack_scale_step", "haptic_feedback",
                         "hide_screenshot", "disable_selection", "hide_clear_all",
                         "dock_enabled", "dock_apps" });
-        c.addRow(new Object[] { ModuleSettings.cardScale(ctx), ModuleSettings.cardShift(ctx),
+        c.addRow(new Object[] {
                 ModuleSettings.stackEnabled(ctx) ? 1 : 0, ModuleSettings.stackSpacing(ctx),
                 ModuleSettings.stackScaleStep(ctx), ModuleSettings.hapticFeedback(ctx) ? 1 : 0,
                 ModuleSettings.hideScreenshot(ctx) ? 1 : 0,

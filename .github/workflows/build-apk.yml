@@ -68,13 +68,11 @@ jobs:
             src/com/arkui/stackedrecents/CardSettle.java \
             src/com/arkui/stackedrecents/StackOrientation.java \
             src/com/arkui/stackedrecents/TaskDrawingOrder.java \
-            src/com/arkui/stackedrecents/OverviewRect.java \
             test/com/arkui/stackedrecents/*.java
           java -cp build/test-classes com.arkui.stackedrecents.GeometryTest
           java -cp build/test-classes com.arkui.stackedrecents.SettleTest
           java -cp build/test-classes com.arkui.stackedrecents.OrientationTest
           java -cp build/test-classes com.arkui.stackedrecents.DrawingOrderTest
-          java -cp build/test-classes com.arkui.stackedrecents.OverviewRectTest
 
       - name: Restore stable test signing key (optional)
         env:

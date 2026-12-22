@@ -19,8 +19,6 @@
  *   hide_clear_all           1/0   launcher_stack_hide_clear_all          default 1
  *   dock_enabled             1/0   launcher_stack_dock                    default 1
  *   dock_apps                comma separated package names         launcher_stack_dock_apps
- *   card_scale_percent       70..130 (100)                         launcher_stack_overview_card_scale
- *   card_shift_dp            0..60  (0)                            launcher_stack_overview_card_shift
  */
 package com.arkui.stackedrecents;
 
@@ -51,8 +49,6 @@ public final class ModuleSettings {
     public static final String KEY_HIDE_CLEAR_ALL = "launcher_stack_hide_clear_all";
     public static final String KEY_DOCK = "launcher_stack_dock";
     public static final String KEY_DOCK_APPS = "launcher_stack_dock_apps";
-    public static final String KEY_CARD_SCALE = "launcher_stack_overview_card_scale";
-    public static final String KEY_CARD_SHIFT = "launcher_stack_overview_card_shift";
 
     // File keys (shorter, stable, independent of the public Settings.System names)
     static final String F_STACK_ENABLED = "stack_enabled";
@@ -64,8 +60,6 @@ public final class ModuleSettings {
     static final String F_HIDE_CLEAR_ALL = "hide_clear_all";
     static final String F_DOCK = "dock_enabled";
     static final String F_DOCK_APPS = "dock_apps";
-    static final String F_CARD_SCALE = "card_scale_percent";
-    static final String F_CARD_SHIFT = "card_shift_dp";
 
     // Defaults and ranges
     public static final boolean DEFAULT_STACK_ENABLED = true;
@@ -82,12 +76,6 @@ public final class ModuleSettings {
     public static final boolean DEFAULT_DOCK_ENABLED = true;
     /** The dock pill fits exactly this many icons on the overview screen. */
     public static final int MAX_DOCK_APPS = 5;
-    public static final int MIN_CARD_SCALE = 70;
-    public static final int MAX_CARD_SCALE = 130;
-    public static final int DEFAULT_CARD_SCALE = 100;
-    public static final int MIN_CARD_SHIFT = 0;
-    public static final int MAX_CARD_SHIFT = 60;
-    public static final int DEFAULT_CARD_SHIFT = 0;
 
     private ModuleSettings() {}
 
@@ -279,22 +267,6 @@ public final class ModuleSettings {
             }
         }
         return out;
-    }
-
-    public static int cardScale(Context ctx) {
-        return getInt(ctx, F_CARD_SCALE, KEY_CARD_SCALE, DEFAULT_CARD_SCALE,
-                MIN_CARD_SCALE, MAX_CARD_SCALE);
-    }
-    public static void setCardScale(Context ctx, int v) {
-        setInt(ctx, F_CARD_SCALE, clamp(v, MIN_CARD_SCALE, MAX_CARD_SCALE));
-    }
-
-    public static int cardShift(Context ctx) {
-        return getInt(ctx, F_CARD_SHIFT, KEY_CARD_SHIFT, DEFAULT_CARD_SHIFT,
-                MIN_CARD_SHIFT, MAX_CARD_SHIFT);
-    }
-    public static void setCardShift(Context ctx, int v) {
-        setInt(ctx, F_CARD_SHIFT, clamp(v, MIN_CARD_SHIFT, MAX_CARD_SHIFT));
     }
 
     // ------------------------------------------------------------------ helpers

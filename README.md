@@ -225,36 +225,6 @@ Pixel 的 `applyScale()` / `applyTranslationX()` / `MultiValueAlpha.apply()` 都
 
 ---
 
-## 最近任务卡片大小 / 下移（独立于堆叠）
-
-两个开关，不依赖 `launcher_stack_recents`，在原生轮播上同样生效。模块自带一个设置界面
-（启动器里的「Stacked Recents」图标 → `OverviewSettingsActivity`），也可以直接用 adb：
-
-| 键 | 默认 | 范围 | 含义 |
-|---|---|---|---|
-| 设置项（设置界面） | 默认 | 范围 | 含义 |
-|---|---|---|---|
-| 卡片大小 | 100 | 70–130（%） | 100 = 原生（`overview_max_scale` 0.70） |
-| 卡片下移 | 0 | 0–60（dp） | 底部按钮跟着走 |
-
-设置值保存在模块私有文件 `overview_card.conf`（`Context.getFilesDir()`），由
-`OverviewContentProvider`（`content://com.arkui.stackedrecents.overview`，只允许模块自身和
-Pixel 启动器 uid 读取）提供给启动器进程里的 hook。**不写 Settings.System**：那条路需要
-`WRITE_SETTINGS` 特权权限，模块没有，之前在这里抛过 `SecurityException`。`Settings.System`
-里同名键仍作为只读兜底（adb 推送的值在设置界面里没有写文件时生效）：
-
-```sh
-adb shell settings put system launcher_stack_overview_card_scale 110
-adb shell settings put system launcher_stack_overview_card_shift 16
-```
-
-做法：hook `RecentsView.getTaskSize(Rect)`（after）就地改这个矩形——先按比例绕中心缩放
-（保留 `Gravity.CENTER` 的定位），再向下偏移。页面间距、Page/TaskView 的宽高、缩略图矩阵、
-启动动画的 `TaskViewSimulator`、`OverviewActionsView` 的底部外边距都读同一个矩形，所以一起
-跟随，不会出现「卡片挪了但动画/按钮没动」。数值每次变更后 1 秒内重新读取，并触发一次
-`requestLayout()`；跨进程（adb 修改）需要重启启动器生效。平移会被屏幕底边夹住，不会把
-卡片推出屏幕。
-
 ## 构建与安装
 
 ```sh
@@ -337,16 +307,16 @@ src/com/arkui/stackedrecents/
   StackPose.java      纯几何（无 Android / Xposed 依赖）
   CardSettle.java     跳变吸收（无 Android / Xposed 依赖）
   RecentsExtras.java  两个 PLE 小功能：隐藏截图按钮 / 禁用选择
-  OverviewCardHook.java     卡片大小 / 下移的 hook（getTaskSize after）
-  OverviewRect.java         上述的纯几何（无 Android 依赖，可 JVM 测试）
-  OverviewSettings.java     Settings.System 读写与范围钳制
-  OverviewSettingsActivity.java  设置界面（两张 SeekBar + 恢复默认）
+  ModuleSettings.java  统一设置存储（settings.conf + Settings.System 兜底）
+  LauncherSettings.java 启动器进程内的设置快照（ContentProvider 读取）
+  OverviewContentProvider.java  只读共享给 Pixel 启动器进程
+  OverviewSettingsActivity.java  设置界面（开关 / 滑块 / Dock 应用选择）
+  SettingsUi.java     设置界面的 Material 3 控件构建
   RecentsDock.java    多任务底部的固定应用 Dock（胶囊 + 应用图标 + 点击启动）
 test/…/GeometryTest.java     249 项几何校验
 test/…/SettleTest.java       12 项抖动抑制校验
 test/…/OrientationTest.java  34 项主轴与配置校验
 test/…/DrawingOrderTest.java  5 项绘制顺序校验
-test/…/OverviewRectTest.java  24 项卡片大小/下移校验
 build.sh              一键构建
 ```
 
@@ -356,12 +326,10 @@ build.sh              一键构建
 javac -d /tmp/t src/com/arkui/stackedrecents/StackPose.java \
       src/com/arkui/stackedrecents/CardSettle.java \
       src/com/arkui/stackedrecents/StackOrientation.java \
-      src/com/arkui/stackedrecents/OverviewRect.java \
       test/com/arkui/stackedrecents/*.java
 java -cp /tmp/t com.arkui.stackedrecents.GeometryTest       # 249
 java -cp /tmp/t com.arkui.stackedrecents.SettleTest         # 12
 java -cp /tmp/t com.arkui.stackedrecents.OrientationTest    # 32
-java -cp /tmp/t com.arkui.stackedrecents.OverviewRectTest   # 24
 ```
 
 ## 许可

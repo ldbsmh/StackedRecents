@@ -12,6 +12,8 @@
     <string name="settings_summary">修改后重启 Pixel 启动器生效</string>
     <string name="settings_restart_button">重启 Pixel 启动器</string>
 
+    <string name="overview_reset_label">恢复默认</string>
+
     <string name="section_stack">堆叠最近任务</string>
     <string name="stack_enable_title">启用堆叠桌面</string>
     <string name="stack_enable_sub">取消勾选后恢复系统原生轮播</string>
@@ -19,13 +21,6 @@
     <string name="stack_scale_step_title">每层缩放递减</string>
     <string name="stack_haptic_title">滑动切换卡片时震动</string>
     <string name="stack_haptic_sub">默认关闭</string>
-
-    <string name="section_overview">最近任务卡片</string>
-    <string name="overview_card_scale_label">卡片大小</string>
-    <string name="overview_card_shift_label">卡片下移</string>
-    <string name="overview_scale_value">%1$d%%（原生 70%%）</string>
-    <string name="overview_shift_value">%1$d dp（原生 0 dp）</string>
-    <string name="overview_reset_label">恢复默认</string>
 
     <string name="section_popup">最近任务操作按钮</string>
     <string name="hide_screenshot_title">隐藏「屏幕截图」按钮</string>

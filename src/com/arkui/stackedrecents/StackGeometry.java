@@ -169,14 +169,6 @@ public final class StackGeometry {
         } catch (Throwable ignored) {
         }
 
-        // Optional: overview card size / downward shift (launcher_stack_overview_card_scale,
-        // launcher_stack_overview_card_shift). Independent of the stack switch; a failure here
-        // must not disable the stack.
-        try {
-            OverviewCardHook.install(cl);
-        } catch (Throwable ignored) {
-        }
-
         if (firstCoreFailure != null) {
             HookTransactions.unhookAllCommitted();
             throw firstCoreFailure;
