@@ -57,6 +57,8 @@ public final class StackGeometry {
     private static final Map<View, float[]> POSE = new WeakHashMap<>();
     /** Pose last pushed into the view, so an unchanged frame skips the reflective re-apply. */
     private static final Map<View, float[]> APPLIED = new WeakHashMap<>();
+    /** Per-TaskView alpha composition state; see StackPose.newAlphaState(). */
+    private static final Map<View, float[]> ALPHA_STATE = new WeakHashMap<>();
     /** Per-card jump absorber; see CardSettle for why it is needed. */
     private static final Map<View, CardSettle> SETTLE = new WeakHashMap<>();
     /**
@@ -302,12 +304,14 @@ public final class StackGeometry {
                     POSE.remove(v);
                     APPLIED.remove(v);
                     SETTLE.remove(v);
+                    restoreNativeAlpha(v);
                     pose = null;
                 }
                 if (pose != null) {
                     // applyScale() assigns scaleX/Y absolutely, so compose exactly once.
                     v.setScaleX(nativeX * pose[0]);
                     v.setScaleY(nativeY * pose[0]);
+                    if (pose[0] != 1f) syncSnapshotRadius(v);
                 }
             }
         });
@@ -346,8 +350,49 @@ public final class StackGeometry {
     // ------------------------------------------------------- alpha composition
 
     /**
+     * TaskView.applyScale() ends in updateSnapshotRadius(), which derives the snapshot
+     * corner radius from getScaleX() - at that point still the native scale, because the
+     * pose factor is multiplied in afterwards by the applyScale hook. The snapshot then
+     * draws its rounded corners with a radius that is off by the pose factor (a few px
+     * at the corners for the pull-in grow / stack shrink), while the card outline keeps
+     * whatever radius was cached when it was last invalidated: content and outline
+     * disagree by a few px until an unrelated state change (e.g. taking a screenshot,
+     * which re-runs setFullscreenProgress with the composed scale on the view) happens
+     * to recompute both. Re-run the radius update after composing the pose scale so it
+     * reads the composed scale, and invalidate the outline so it picks the same radius.
+     */
+    private static boolean sSnapshotRadiusSyncFailed;
+
+    private static void syncSnapshotRadius(View task) {
+        if (sSnapshotRadiusSyncFailed) return;
+        try {
+            XposedHelpers.callMethod(task, "updateSnapshotRadius");
+            task.invalidateOutline();
+        } catch (Throwable t) {
+            // Launcher variant without this method: the radius stays native-derived,
+            // which is the pre-fix behaviour; do not retry (and re-throw) every frame.
+            sSnapshotRadiusSyncFailed = true;
+            logThrottled("[StackedRecents] updateSnapshotRadius unavailable; "
+                    + "snapshot radius sync skipped", t);
+        }
+    }
+
+    /** Restore the native alpha after the pose is gone; no-op if it was never observed. */
+    private static void restoreNativeAlpha(View task) {
+        float[] state = ALPHA_STATE.get(task);
+        if (state == null) return;
+        // Only restore if the view still carries our composed result; if the Launcher
+        // has written alpha since, its value wins.
+        if (task.getAlpha() != state[2]) return;
+        float restored = StackPose.alphaOnClear(state);
+        if (!Float.isNaN(restored)) task.setAlpha(restored);
+    }
+
+    /**
      * MultiValueAlpha.apply() ends in View.setAlpha(), which assigns absolutely. Multiplying after
      * that call lands the factor exactly once; pre-multiplying would be overwritten by the write.
+     * The composition state also records the native alpha so applyPose() can push alpha
+     * actively when only the pose alpha changes (see StackPose.newAlphaState()).
      */
     private static void hookMultiValueAlpha(ClassLoader cl) throws Throwable {
         Class<?> mva = XposedHelpers.findClass("com.android.launcher3.util.MultiValueAlpha", cl);
@@ -356,9 +401,17 @@ public final class StackGeometry {
                 Object target = XposedHelpers.getObjectField(p.thisObject, "mTarget");
                 if (!(target instanceof View)) return;
                 View v = (View) target;
-                float nativeAlpha = v.getAlpha();
+                // Only TaskViews carry a pose; leave every other alpha target untouched.
+                if (!isTaskView(v)) return;
                 float[] pose = POSE.get(target);
-                if (pose != null && pose[2] < 1f) v.setAlpha(nativeAlpha * pose[2]);
+                float[] state = ALPHA_STATE.get(v);
+                if (state == null) {
+                    state = StackPose.newAlphaState();
+                    ALPHA_STATE.put(v, state);
+                }
+                float composed = StackPose.alphaOnNativeApply(state, v.getAlpha(),
+                        pose != null ? pose[2] : 1f);
+                if (composed != v.getAlpha()) v.setAlpha(composed);
             }
         });
     }
@@ -988,6 +1041,18 @@ public final class StackGeometry {
         // TaskView instances are recycled. Refresh task-id publication even when the visual pose
         // is unchanged, otherwise a newly assigned task can inherit no launch-origin mapping.
         publishToLaunch(task, pose[0], pose[1], orientation.axis());
+        // Push alpha actively when the pose alpha changed: the MultiValueAlpha hook only
+        // runs when the Launcher recomputes its own alpha channels, so without this the
+        // view keeps the alpha of wherever the card was when that last happened.
+        if (applied == null || applied[2] != pose[2]) {
+            float[] alphaState = ALPHA_STATE.get(task);
+            if (alphaState != null) {
+                float composed = StackPose.alphaOnPoseChange(alphaState, pose[2]);
+                if (!Float.isNaN(composed) && composed != task.getAlpha()) {
+                    task.setAlpha(composed);
+                }
+            }
+        }
         if (!changed) return 0;
 
         APPLIED.put(task, new float[] {pose[0], pose[1], pose[2], orientation.axis()});
@@ -1012,6 +1077,8 @@ public final class StackGeometry {
         applyNative(task, "applyScale");
         applyNative(task, "applyTranslationX");
         applyNative(task, "applyTranslationY");
+        restoreNativeAlpha(task);
+        task.invalidateOutline();
         return true;
     }
 

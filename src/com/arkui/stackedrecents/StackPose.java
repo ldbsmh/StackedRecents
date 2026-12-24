@@ -138,6 +138,69 @@ public final class StackPose {
         };
     }
 
+    /*
+     * Alpha composition state: {nativeAlpha, poseAlpha, resultAlpha, nativeKnown}.
+     *
+     * The pose alpha cannot just be multiplied in from the MultiValueAlpha.apply() hook:
+     * that hook only runs when the Launcher recomputes its own alpha channels, while the
+     * pose alpha changes on every swipe frame. A card that was deep in the stack (pose
+     * alpha ~0.85) and is swiped to the centre (pose alpha 1) would keep the stale 0.85
+     * until some unrelated Launcher state change re-applied alpha - the card stays
+     * translucent and the card behind ghosts through it. So StackGeometry also pushes
+     * alpha actively when the pose alpha changes, using the last native alpha the hook
+     * observed. These transitions are pure so they can be tested off-device.
+     */
+
+    /** Fresh alpha state; native alpha unknown until the Launcher applies alpha once. */
+    public static float[] newAlphaState() {
+        return new float[] {1f, 1f, 1f, 0f};
+    }
+
+    /**
+     * The Launcher's MultiValueAlpha.apply() just ran and the view alpha is
+     * {@code currentAlpha}. Normally that is the freshly assigned native alpha and the
+     * pose factor multiplies on top. But apply() can also early-return without touching
+     * the view (aggregated value unchanged), in which case currentAlpha is still our
+     * previous result and multiplying again would compound the fade every call; that
+     * case is recognised by currentAlpha equalling the previous result.
+     *
+     * @return alpha to set on the view
+     */
+    public static float alphaOnNativeApply(float[] state, float currentAlpha, float poseAlpha) {
+        if (state[3] != 0f && currentAlpha == state[2]) {
+            // No native reset happened; keep the recorded native alpha.
+            state[1] = poseAlpha;
+            state[2] = state[0] * poseAlpha;
+            return state[2];
+        }
+        state[0] = currentAlpha;
+        state[1] = poseAlpha;
+        state[2] = currentAlpha * poseAlpha;
+        state[3] = 1f;
+        return state[2];
+    }
+
+    /**
+     * The pose alpha changed outside any Launcher alpha apply; push the recomposed
+     * alpha actively. Returns NaN when the native alpha was never observed, in which
+     * case the caller must not touch the view alpha (it may be a native 0 hiding the
+     * card) and the next native apply will compose correctly via alphaOnNativeApply.
+     */
+    public static float alphaOnPoseChange(float[] state, float poseAlpha) {
+        if (state[3] == 0f) return Float.NaN;
+        state[1] = poseAlpha;
+        state[2] = state[0] * poseAlpha;
+        return state[2];
+    }
+
+    /** Pose removed: restore the native alpha. NaN when native was never observed. */
+    public static float alphaOnClear(float[] state) {
+        if (state[3] == 0f) return Float.NaN;
+        state[1] = 1f;
+        state[2] = state[0];
+        return state[2];
+    }
+
     private static float clamp(float value, float min, float max) {
         return value < min ? min : (value > max ? max : value);
     }
