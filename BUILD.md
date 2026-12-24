@@ -33,6 +33,9 @@ curl -sSL -o /tmp/api82.jar \
 | `BT` | `/opt/android-sdk/build-tools/36.0.0` |
 | `AJ` | `/opt/android-sdk/platforms/android-37/android.jar` |
 | `XPOSED_JAR` | `/tmp/api82.jar` |
+| `STACKEDRECENTS_KEYSTORE_PASSWORD` | *(none — required if `keystore.jks` exists)* |
+| `STACKEDRECENTS_KEY_PASSWORD` | same as the keystore password |
+| `STACKEDRECENTS_KEY_ALIAS` | `sr` |
 
 ## Build
 
@@ -40,10 +43,19 @@ curl -sSL -o /tmp/api82.jar \
 ./build.sh          # -> StackedRecents.apk
 ```
 
-The first run generates `keystore.jks` next to the script. **It is gitignored on purpose** — a
-committed private key lets anyone sign updates to your users. Keep your own copy if you plan to
-publish releases; a new keystore means a different signing identity, so Android will refuse to
-update over an APK signed with the old one.
+Signing passwords come from the environment (table above), never from the script. If a
+`keystore.jks` sits next to the script, `STACKEDRECENTS_KEYSTORE_PASSWORD` must be set or the
+build fails — it will not silently fall back to a throwaway key. **The keystore is gitignored on
+purpose** — a committed private key lets anyone sign updates to your users. Keep your own copy if
+you plan to publish releases; a new keystore means a different signing identity, so Android will
+refuse to update over an APK signed with the old one.
+
+Without a `keystore.jks`, the build signs with an ephemeral key generated in a temp directory
+and deleted afterwards, and prints a loud warning. That APK installs, but its signature differs
+on every build, so it cannot upgrade an existing install. CI behaves the same way: configure the
+`STACKEDRECENTS_KEYSTORE_BASE64` + `STACKEDRECENTS_KEYSTORE_PASSWORD` repository secrets (plus
+optional `STACKEDRECENTS_KEY_PASSWORD` / `STACKEDRECENTS_KEY_ALIAS`) for a stable signature;
+without them the artifact name is marked `-ephemeral`.
 
 ## Test
 
