@@ -80,8 +80,8 @@ public final class OrientationTest {
 
         // The pose maths is axis-agnostic; a portrait card and a shorter card must normalize the
         // same way, which is what lets the same formula serve any primary size.
-        float[] wide = StackPose.compute(900f, 0, 900f, 1f, 1f, 0.28f, 0.025f);
-        float[] narrow = StackPose.compute(420f, 0, 420f, 1f, 1f, 0.28f, 0.025f);
+        float[] wide = StackPose.compute(900f, 0, 900f, 1f, 1f, 0.28f, 0.025f, 900f * 1.27f);
+        float[] narrow = StackPose.compute(420f, 0, 420f, 1f, 1f, 0.28f, 0.025f, 420f * 1.27f);
         near("size-independent scale", narrow[0], wide[0]);
         near("size-independent normalized translation", narrow[1] / 420f, wide[1] / 900f);
         near("size-independent alpha", narrow[2], wide[2]);
