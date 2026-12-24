@@ -4,27 +4,39 @@
  *
  * Pure geometry. No Android, no Xposed, so it can be tested on a plain JVM.
  *
- * Derived from RecentsView.updateStackedTaskTransform() in the ArkUI Launcher3 tree. Deliberate
- * changes: the original stopped at three cards behind (Math.min(3f, behind) plus an alpha fade
- * that reached 0 at behind == 3); both limits are removed here, so every task in the list
- * participates in the stack and stays fully opaque. The deck is monotonic, like a row of
- * cards pushed over: each later (newer) card lies on top of the one before it, for the whole
- * swipe - the z-order never flips at the midpoint (see TaskDrawingOrder). Cards behind the
- * front card are therefore offset to the back side (left in LTR, mirrored in RTL), each
- * successive one peeking out a thinner sliver from behind the card covering it.
+ * Geometry re-derived from the screen-distance model used by AOSPStackingRecent
+ * (github.com/C70246247/AOSPStackingRecent, RecentsHook.handleUpdateCurveProperties; that
+ * project ships no LICENSE, so only the geometric idea and its published default parameters
+ * are borrowed here, no code): cards are classified by which side of the viewport centre
+ * their centre sits on, not by task age. Negative-side cards are compressed toward the
+ * centre with a Hill/sigmoid blend onto a per-rank peek target and shrink; positive-side
+ * cards are pulled back toward the centre by a capped amount and grow slightly. The
+ * reference's raw pixel constants assume a ~1080 px viewport, so they are scaled by
+ * viewportSize / 1080 and driven by this module's existing stack_spacing setting
+ * (0.28 maps to the reference's default spacing factor 4.7).
  *
- * The passed side follows the geometry idea of AOSPStackingRecent
- * (github.com/C70246247/AOSPStackingRecent, no licence file - idea only, no code copied):
- * cards on the incoming side are pulled in towards the front card so they overlap it
- * instead of sitting a full page away separated, and scaled up very slightly for depth.
- * Leaving that side flat was what made the deck look split in two on device.
+ * Deliberately not ported: the reference also shrinks getPageSpacing() by 120 px and
+ * rewires dismiss translation / getOffsetAdjustment. This module's pager stride, snap and
+ * CardSettle absorber are built on the native spacing, so the pull/compression magnitudes
+ * are expressed against the real stride instead of changing the layout underneath them.
+ * Dismissal still composes because StackGeometry feeds the dismiss translation into the
+ * offset this geometry sees, and hit-testing follows the composed view translation.
  */
 package com.arkui.stackedrecents;
 
 public final class StackPose {
 
-    /** Prevent pathological task counts or malformed settings from producing negative scales. */
+    /** Prevent pathological settings from producing negative or absurd scales. */
     public static final float MIN_SCALE = 0.10f;
+    public static final float MAX_SCALE = 1.10f;
+
+    /** Reference defaults (AOSPStackingRecent): spacing factor and tightness. */
+    private static final float REF_SPACING_FACTOR = 4.7f;
+    private static final float REF_TIGHTNESS = 0.72f;
+    /** stack_spacing value that maps onto the reference default spacing factor. */
+    private static final float DEFAULT_SPACING = 0.28f;
+    /** Viewport extent the reference's raw pixel constants were tuned on. */
+    private static final float REF_VIEWPORT = 1080f;
 
     private StackPose() {}
 
@@ -48,66 +60,85 @@ public final class StackPose {
     }
 
     /**
-     * @param primarySize card extent along the pager axis, px
-     * @param pageSpacing gap between pages, px
-     * @param offset      card start minus the pager scroll, px
-     * @param direction   sign that maps a coordinate delta onto "pages behind"
-     * @param amount      stack strength 0..1 (fullscreen / grid / modal gating applied)
-     * @param spacing     stack_spacing, ArkUI default 0.28
-     * @param scaleStep   stack_scale_step, ArkUI default 0.025
+     * @param primarySize  card extent along the pager axis, px
+     * @param pageSpacing  gap between pages, px
+     * @param offset       card start minus the pager scroll, px
+     * @param direction    page-order sign; 0 means no measurable ordering (no stack)
+     * @param amount       stack strength 0..1 (fullscreen / grid / modal gating applied)
+     * @param spacing      stack_spacing, default 0.28 (= reference spacing factor 4.7)
+     * @param scaleStep    stack_scale_step, default 0.025
+     * @param viewportSize RecentsView extent along the pager axis, px (<= 0 if unknown)
      * @return {scale, translation, alpha}
      */
     public static float[] compute(float primarySize, int pageSpacing, float offset,
-            float direction, float amount, float spacing, float scaleStep) {
+            float direction, float amount, float spacing, float scaleStep, float viewportSize) {
         // direction == 0 means "no measurable ordering" (a single card, or neighbours not laid
-        // out yet). There is no stack to build, so leave the card exactly where it is; scaling the
-        // empty formula by zero would still emit a translation equal to -offset.
-        if (direction == 0f) return new float[] {1f, 0f, 1f};
+        // out yet). There is no stack to build, so leave the card exactly where it is.
+        if (direction == 0f || amount == 0f) return new float[] {1f, 0f, 1f};
 
         final float stride = Math.max(1f, primarySize + pageSpacing);
-        // Signed page position relative to the front slot. position > 0 is the "behind"
-        // side: older tasks, higher child index, naturally laid out past the front card
-        // (to the right in LTR). position < 0 is the passed side: newer tasks, lower
-        // child index, which the monotonic z-order keeps on top of this card.
-        final float position = direction * offset / stride;
+        final float viewport = viewportSize > 0f ? viewportSize : stride * 1.21f;
+        // Signed distance of the card centre from the viewport centre: the reference's
+        // classifying quantity. Negative = the stacking side, positive = the pull-in side.
+        final float distance = offset + primarySize / 2f - viewport / 2f;
+        final float absDistance = Math.abs(distance);
 
-        if (position <= 0f) {
-            // Front card (position == 0) is the identity. Passed cards (newer tasks, on
-            // the incoming side) are pulled in towards the front card, AOSPStackingRecent
-            // style, so the next card overlaps the front card's edge instead of sitting
-            // a full page away with a gap - that separation is what read as "not
-            // stacked" on device. The pull saturates smoothly with depth
-            // (depth / (depth + 0.35)): at one page out it is ~74% of its maximum,
-            // ~21% of card width at the default spacing, so the incoming card covers
-            // roughly a fifth of the front card; deeper cards pull only slightly more,
-            // keeping their relative order and spacing. The pull's slope is bounded
-            // (max pull / 0.35 per page < stride at any sane spacing), so the rendered
-            // position stays monotonic through the front slot with no jump at 0, and a
-            // card swiped away still clears the deck, just from the overlapped start.
-            // A very slight scale-up (capped by the same saturation) gives the
-            // incoming side its depth cue; alpha stays opaque like the rest of the deck.
-            final float depth = -position;
-            final float saturation = depth / (depth + 0.35f);
-            final float pull = primarySize * spacing * 0.75f * saturation;
-            final float scale = 1f + scaleStep * 1.6f * saturation * amount;
-            return new float[] {scale, direction * pull * amount, 1f};
+        // Reference pixel constants, rescaled to this viewport and to the user's spacing.
+        final float spacingFactor = REF_SPACING_FACTOR * (spacing / DEFAULT_SPACING);
+        final float unit = viewport / REF_VIEWPORT;
+
+        final float extra;
+        final float scale;
+        final float alpha;
+        if (distance < 0f) {
+            // Stacking side: blend the natural centre distance onto a per-rank peek target.
+            // Rank is pages from the centre; the reference counts intervening cards with a
+            // smoothed weight, which at rest is exactly this quotient and mid-swipe differs
+            // only by the smoothing this continuous quotient already provides.
+            final float rank = absDistance / stride;
+            final float peek = clamp(spacingFactor * 14f * unit,
+                    viewport * 0.03f, viewport * 0.12f);
+            final float stackTarget = -rank * peek;
+            final float baseK = Math.max(1f, spacingFactor * 55f * unit);
+            final double exponent = 1.20 + REF_TIGHTNESS * 0.80 + rank * 0.05;
+            final double hill = 1.0 / (1.0 + Math.pow(absDistance / baseK, exponent));
+            final float finalDistance = (float) (distance * hill + stackTarget * (1.0 - hill));
+            extra = finalDistance - distance;
+
+            // Reference: shrink up to 20% and fade up to 20% over 2.5 viewport widths.
+            // stack_scale_step 0.025 maps onto that 20% (8 * 0.025).
+            final float progress = Math.min(1f, absDistance / (viewport * 2.5f));
+            final float shrink = Math.min(0.35f, 8f * scaleStep);
+            scale = 1f - shrink * progress;
+            alpha = 1f - 0.20f * progress;
+        } else {
+            // Pull-in side: capped pull toward the centre, saturating at 0.8 viewport widths
+            // of distance, so the neighbouring card overlaps the front card's edge instead of
+            // sitting separated by the full native page gap.
+            final float peekRightMax = clamp(spacingFactor * 35f * unit,
+                    viewport * 0.08f, viewport * 0.25f);
+            final float decay = Math.min(1f, absDistance / (viewport * 0.8f));
+            extra = -peekRightMax * decay;
+
+            // Reference: grow up to 4% and fade 2% over 1.5 viewport widths.
+            // stack_scale_step 0.025 maps onto that 4% (1.6 * 0.025).
+            final float progress = Math.min(1f, absDistance / (viewport * 1.5f));
+            final float grow = Math.min(0.08f, 1.6f * scaleStep);
+            scale = 1f + grow * progress;
+            alpha = 1f - 0.02f * progress;
         }
 
-        // Behind cards stack to the back side - left in LTR, mirrored in RTL - opposite
-        // their natural page side. The asymptotic curve exposes a thinner sliver for
-        // every successive card without a hard depth cap: the first card behind peeks
-        // out by ~17.7% of its width at the default spacing, deeper cards converge
-        // towards spacing * primarySize behind the front card. The rendered offset is
-        // continuous through position 0 (both branches render at 0 there), so a card
-        // swiped into the front slot neither jumps nor pops; the settle residual
-        // anchoring above keeps working because compute() still returns a translation
-        // relative to the offset it was given.
-        final float stackedOffset = -direction * primarySize * spacing
-                * (1f - (float) Math.exp(-position));
+        // Both branches pass through extra == 0 / scale == 1 at the centre, so a card
+        // crossing the middle never jumps; amount fades the whole effect for the
+        // fullscreen / grid / modal transitions.
+        return new float[] {
+                clamp(1f + (scale - 1f) * amount, MIN_SCALE, MAX_SCALE),
+                extra * amount,
+                clamp(1f + (alpha - 1f) * amount, 0f, 1f),
+        };
+    }
 
-        // Keep the module's existing unbounded-depth scaling and fully opaque cards.
-        final float scale = Math.max(MIN_SCALE, 1f - scaleStep * position * amount);
-        final float alpha = 1f;
-        return new float[] {scale, (stackedOffset - offset) * amount, alpha};
+    private static float clamp(float value, float min, float max) {
+        return value < min ? min : (value > max ? max : value);
     }
 }
