@@ -184,6 +184,45 @@ public final class StackPose {
     }
 
     /*
+     * Post-entry heal decision.
+     *
+     * On device, the running card's content vs outline misalignment survives both the
+     * snapshot-radius sync and the live-tile simulator fold, but taking a system
+     * screenshot makes it disappear for the rest of the overview session. A screenshot
+     * ends live-tile mode: the screenshot UI window / WM cancels or finishes the
+     * recents animation, which routes through RecentsAnimationListener
+     * .onSwitchToScreenshot() -> RecentsView.switchToScreenshot() (fresh
+     * screenshotTask bitmap into the thumbnail, setShowScreenshot(true)) and
+     * onRecentsAnimationComplete() (setRunningTaskViewShowScreenshot(true),
+     * setCurrentTask(-1)). From then on the first card is an ordinary snapshot drawn
+     * inside the TaskView, so it follows the posed outline exactly - which is why
+     * only the first card was wrong and why the fix is permanent within the session.
+     *
+     * So run that same switch proactively once the entry has settled (stack amount
+     * back to 1, i.e. fullscreenProgress 0), instead of waiting for a screenshot.
+     * This decision is pure so the scheduling policy can be tested off-device.
+     */
+    public static final int HEAL_NONE = 0;
+    public static final int HEAL_NOW = 1;
+    public static final int HEAL_RETRY = 2;
+    public static final int HEAL_GIVE_UP = 3;
+
+    /**
+     * @param active         stack currently eligible/active in overview
+     * @param amount         stack amount 0..1 (1 = entry animation settled)
+     * @param hasRunningTask a running (live-tile) card is present
+     * @param alreadyHealed  heal already ran (or gave up) this overview session
+     * @param attempts       heal retries already spent waiting for the entry to settle
+     * @param maxAttempts    retry budget before giving up for this session
+     */
+    public static int healDecision(boolean active, float amount, boolean hasRunningTask,
+            boolean alreadyHealed, int attempts, int maxAttempts) {
+        if (!active || alreadyHealed || !hasRunningTask) return HEAL_NONE;
+        if (amount >= 0.999f) return HEAL_NOW;
+        return attempts < maxAttempts ? HEAL_RETRY : HEAL_GIVE_UP;
+    }
+
+    /*
      * Alpha composition state: {nativeAlpha, poseAlpha, resultAlpha, nativeKnown}.
      *
      * The pose alpha cannot just be multiplied in from the MultiValueAlpha.apply() hook:

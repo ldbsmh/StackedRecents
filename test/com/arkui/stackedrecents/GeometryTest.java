@@ -235,6 +235,32 @@ public final class GeometryTest {
         near("live sync degenerate delta primary", degenerate[1], 0f, 0f);
         near("live sync degenerate alpha", degenerate[3], 1f, 0f);
 
+        // 11. Post-entry heal: switch the running card to a screenshot once the
+        //     entry settles, once per overview session, bounded retries.
+        ok("heal now when settled with running task",
+                StackPose.healDecision(true, 1f, true, false, 0, 10)
+                        == StackPose.HEAL_NOW);
+        ok("heal waits while entry animating",
+                StackPose.healDecision(true, 0.6f, true, false, 0, 10)
+                        == StackPose.HEAL_RETRY);
+        ok("heal gives up after retry budget",
+                StackPose.healDecision(true, 0.6f, true, false, 10, 10)
+                        == StackPose.HEAL_GIVE_UP);
+        ok("heal once per session",
+                StackPose.healDecision(true, 1f, true, true, 0, 10)
+                        == StackPose.HEAL_NONE);
+        ok("no heal without running task",
+                StackPose.healDecision(true, 1f, false, false, 0, 10)
+                        == StackPose.HEAL_NONE);
+        ok("no heal while stack inactive",
+                StackPose.healDecision(false, 1f, true, false, 0, 10)
+                        == StackPose.HEAL_NONE);
+        ok("heal threshold is settled-only",
+                StackPose.healDecision(true, 0.998f, true, false, 0, 10)
+                        == StackPose.HEAL_RETRY
+                        && StackPose.healDecision(true, 0.999f, true, false, 0, 10)
+                                == StackPose.HEAL_NOW);
+
         System.out.printf("%n%d checks, %d failures%n", checks, failures);
         if (failures > 0) System.exit(1);
         System.out.println("PASS");
