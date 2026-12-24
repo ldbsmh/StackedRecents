@@ -68,24 +68,53 @@ jobs:
             src/com/arkui/stackedrecents/CardSettle.java \
             src/com/arkui/stackedrecents/StackOrientation.java \
             src/com/arkui/stackedrecents/TaskDrawingOrder.java \
+            src/com/arkui/stackedrecents/StaleCache.java \
             test/com/arkui/stackedrecents/*.java
           java -cp build/test-classes com.arkui.stackedrecents.GeometryTest
           java -cp build/test-classes com.arkui.stackedrecents.SettleTest
           java -cp build/test-classes com.arkui.stackedrecents.OrientationTest
           java -cp build/test-classes com.arkui.stackedrecents.DrawingOrderTest
+          java -cp build/test-classes com.arkui.stackedrecents.StaleCacheTest
 
-      - name: Restore stable test signing key (optional)
+      # Signing secrets (review #9). Configure under
+      # Settings > Secrets and variables > Actions:
+      #   STACKEDRECENTS_KEYSTORE_BASE64    base64 of keystore.jks (optional)
+      #   STACKEDRECENTS_KEYSTORE_PASSWORD  keystore password (required with above)
+      #   STACKEDRECENTS_KEY_PASSWORD       key password (optional, default: same;
+      #                                     PKCS12 keystores require them to match)
+      #   STACKEDRECENTS_KEY_ALIAS          key alias (optional, default: sr)
+      # Without a stable keystore the build still runs with an ephemeral key,
+      # but warns loudly and marks the artifact name with -ephemeral: such an
+      # APK has a different signature every run and cannot upgrade an
+      # existing install. A stable keystore without its password secret is a
+      # hard failure, never a silent ephemeral fallback.
+      - name: Restore stable signing key (optional)
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.STACKEDRECENTS_KEYSTORE_BASE64 }}
+          STACKEDRECENTS_KEYSTORE_PASSWORD: ${{ secrets.STACKEDRECENTS_KEYSTORE_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
+            if [ -z "$STACKEDRECENTS_KEYSTORE_PASSWORD" ]; then
+              echo "::error::Secret STACKEDRECENTS_KEYSTORE_BASE64 is configured but STACKEDRECENTS_KEYSTORE_PASSWORD is not. Configure the STACKEDRECENTS_KEYSTORE_PASSWORD repository secret (Settings > Secrets and variables > Actions) with the keystore password. Refusing to fall back to an ephemeral key, which would silently change the signing identity."
+              exit 1
+            fi
             echo "$KEYSTORE_BASE64" | base64 --decode > keystore.jks
             test -s keystore.jks
+            echo "stable=true" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=StackedRecents-apk-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+            echo "Stable signing key restored; artifact will carry the stable signature."
           else
-            echo "No stable test key configured; build.sh will generate a temporary key."
+            echo "::warning::No stable signing key configured (secret STACKEDRECENTS_KEYSTORE_BASE64 is empty). Building with an EPHEMERAL key: this APK's signature differs from every other build and it cannot upgrade an existing install. The artifact name is marked -ephemeral. Configure STACKEDRECENTS_KEYSTORE_BASE64 + STACKEDRECENTS_KEYSTORE_PASSWORD secrets for a stable signature."
+            echo "stable=false" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=StackedRecents-apk-ephemeral-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build signed APK
+        env:
+          STACKEDRECENTS_KEYSTORE_PASSWORD: ${{ secrets.STACKEDRECENTS_KEYSTORE_PASSWORD }}
+          STACKEDRECENTS_KEY_PASSWORD: ${{ secrets.STACKEDRECENTS_KEY_PASSWORD }}
+          STACKEDRECENTS_KEY_ALIAS: ${{ secrets.STACKEDRECENTS_KEY_ALIAS }}
         run: |
           sudo mkdir -p /usr/lib/jvm
           if [ ! -e /usr/lib/jvm/java-17-openjdk ]; then
@@ -101,7 +130,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StackedRecents-apk-${{ github.run_number }}
+          name: ${{ steps.signing.outputs.artifact_name }}
           path: |
             StackedRecents.apk
             StackedRecents.apk.sha256
