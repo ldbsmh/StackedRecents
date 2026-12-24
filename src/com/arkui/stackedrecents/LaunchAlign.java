@@ -19,8 +19,8 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 
 import java.lang.reflect.Field;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
@@ -31,11 +31,18 @@ final class LaunchAlign {
     /**
      * TaskView pose, published by StackGeometry so the simulator can read it.
      *
-     * A plain HashMap, not a WeakHashMap: the keys are Integer task ids, and a weak reference to a
-     * boxed Integer is collected immediately (nothing else holds it), which would silently drop
-     * every entry. Entries are removed explicitly when a card stops being stacked.
+     * A ConcurrentHashMap, not a WeakHashMap: the keys are Integer task ids, and a weak
+     * reference to a boxed Integer is collected immediately (nothing else holds it), which
+     * would silently drop every entry. Entries are removed explicitly when a card stops being
+     * stacked. Concurrent because publish/clear/retainAll run on the update() path while
+     * applyPose() runs in the simulator's callback, and those are not guaranteed to be the
+     * same thread; a plain HashMap could corrupt or spin under concurrent access.
+     *
+     * Null semantics: ConcurrentHashMap rejects null keys and values. That is safe here -
+     * keys are boxed primitive task ids and values are freshly allocated pose arrays, so
+     * neither is ever null, and get() returning null still means "no pose published".
      */
-    private static final Map<Integer, float[]> BY_TASK_ID = new HashMap<>();
+    private static final Map<Integer, float[]> BY_TASK_ID = new ConcurrentHashMap<>();
 
     private static Class<?> sSimulatorClass;
     private static Field fMatrix;

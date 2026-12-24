@@ -42,17 +42,20 @@ public final class OverviewContentProvider extends ContentProvider {
         if (ctx == null) return null;
         if (!METHOD_READ.equals(method)) throw new IllegalArgumentException("method");
         if (!isAllowedCaller(ctx)) throw new SecurityException("not allowed");
+        // One snapshot from a single file read: per-key getters would re-read the file for
+        // every value and could mix old/new settings if a write lands in between.
+        ModuleSettings.Values v = ModuleSettings.snapshot(ctx);
         Bundle result = new Bundle();
-        result.putBoolean(KEY_STACK_ENABLED, ModuleSettings.stackEnabled(ctx));
-        result.putInt(KEY_STACK_SPACING, ModuleSettings.stackSpacing(ctx));
-        result.putInt(KEY_STACK_SCALE_STEP, ModuleSettings.stackScaleStep(ctx));
-        result.putBoolean(KEY_HAPTIC, ModuleSettings.hapticFeedback(ctx));
-        result.putBoolean(KEY_HIDE_SCREENSHOT, ModuleSettings.hideScreenshot(ctx));
-        result.putBoolean(KEY_DISABLE_SELECTION, ModuleSettings.disableSelection(ctx));
-        result.putBoolean(KEY_HIDE_CLEAR_ALL, ModuleSettings.hideClearAll(ctx));
-        result.putBoolean(KEY_DOCK, ModuleSettings.dockEnabled(ctx));
-        result.putString(KEY_DOCK_APPS, ModuleSettings.joinPackageList(ModuleSettings.dockApps(ctx)));
-        result.putBoolean(KEY_DOCK_FOLLOW_SHAPE, ModuleSettings.dockFollowShape(ctx));
+        result.putBoolean(KEY_STACK_ENABLED, v.stackEnabled);
+        result.putInt(KEY_STACK_SPACING, v.stackSpacing);
+        result.putInt(KEY_STACK_SCALE_STEP, v.stackScaleStep);
+        result.putBoolean(KEY_HAPTIC, v.hapticFeedback);
+        result.putBoolean(KEY_HIDE_SCREENSHOT, v.hideScreenshot);
+        result.putBoolean(KEY_DISABLE_SELECTION, v.disableSelection);
+        result.putBoolean(KEY_HIDE_CLEAR_ALL, v.hideClearAll);
+        result.putBoolean(KEY_DOCK, v.dockEnabled);
+        result.putString(KEY_DOCK_APPS, v.dockApps);
+        result.putBoolean(KEY_DOCK_FOLLOW_SHAPE, v.dockFollowShape);
         return result;
     }
 
@@ -77,15 +80,16 @@ public final class OverviewContentProvider extends ContentProvider {
                         "stack_spacing", "stack_scale_step", "haptic_feedback",
                         "hide_screenshot", "disable_selection", "hide_clear_all",
                         "dock_enabled", "dock_apps", "dock_follow_shape" });
+        ModuleSettings.Values v = ModuleSettings.snapshot(ctx);
         c.addRow(new Object[] {
-                ModuleSettings.stackEnabled(ctx) ? 1 : 0, ModuleSettings.stackSpacing(ctx),
-                ModuleSettings.stackScaleStep(ctx), ModuleSettings.hapticFeedback(ctx) ? 1 : 0,
-                ModuleSettings.hideScreenshot(ctx) ? 1 : 0,
-                ModuleSettings.disableSelection(ctx) ? 1 : 0,
-                ModuleSettings.hideClearAll(ctx) ? 1 : 0,
-                ModuleSettings.dockEnabled(ctx) ? 1 : 0,
-                ModuleSettings.joinPackageList(ModuleSettings.dockApps(ctx)),
-                ModuleSettings.dockFollowShape(ctx) ? 1 : 0 });
+                v.stackEnabled ? 1 : 0, v.stackSpacing,
+                v.stackScaleStep, v.hapticFeedback ? 1 : 0,
+                v.hideScreenshot ? 1 : 0,
+                v.disableSelection ? 1 : 0,
+                v.hideClearAll ? 1 : 0,
+                v.dockEnabled ? 1 : 0,
+                v.dockApps,
+                v.dockFollowShape ? 1 : 0 });
         return c;
     }
     @Override public String getType(Uri u) { return null; }

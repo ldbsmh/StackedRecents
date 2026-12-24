@@ -112,12 +112,18 @@ public final class ModuleSettings {
     }
 
     static synchronized void writeAll(Context ctx, Map<String, String> values) {
+        // Atomic replace: write the complete file to a sibling temp file, fsync, then rename
+        // over the target. The launcher process reads through the provider at any moment; a
+        // truncate-then-write would let it observe an empty or half-written settings file,
+        // and a crash mid-write would lose settings permanently.
+        File tmp = null;
         try {
             File dir = ctx.getFilesDir();
             if (dir == null) return;
             if (!dir.exists()) dir.mkdirs();
             File f = new File(dir, FILE_NAME);
-            FileOutputStream out = new FileOutputStream(f, false);
+            tmp = new File(dir, FILE_NAME + ".tmp");
+            FileOutputStream out = new FileOutputStream(tmp, false);
             try {
                 OutputStreamWriter w = new OutputStreamWriter(out, StandardCharsets.UTF_8);
                 for (Map.Entry<String, String> e : values.entrySet()) {
@@ -125,17 +131,31 @@ public final class ModuleSettings {
                     w.write(e.getKey() + "=" + e.getValue() + "\n");
                 }
                 w.flush();
+                out.getFD().sync();
             } finally {
                 out.close();
             }
+            if (!tmp.renameTo(f)) {
+                // Same-directory rename should not fail; if it does, keep the old file intact
+                // rather than truncating it.
+                tmp.delete();
+            }
         } catch (Throwable ignored) {
+            if (tmp != null) {
+                try { tmp.delete(); } catch (Throwable ignored2) { }
+            }
         }
     }
 
     // ------------------------------------------------------------------ typed access (UI side)
 
     public static boolean getFlag(Context ctx, String fileKey, String systemKey, boolean def) {
-        String v = readAll(ctx).get(fileKey);
+        return flagFrom(ctx, readAll(ctx), fileKey, systemKey, def);
+    }
+
+    private static boolean flagFrom(Context ctx, Map<String, String> file,
+            String fileKey, String systemKey, boolean def) {
+        String v = file.get(fileKey);
         if (v != null) {
             try { return "1".equals(v) || "true".equalsIgnoreCase(v); }
             catch (Throwable ignored) { }
@@ -148,7 +168,12 @@ public final class ModuleSettings {
     }
 
     public static int getInt(Context ctx, String fileKey, String systemKey, int def, int min, int max) {
-        String v = readAll(ctx).get(fileKey);
+        return intFrom(ctx, readAll(ctx), fileKey, systemKey, def, min, max);
+    }
+
+    private static int intFrom(Context ctx, Map<String, String> file,
+            String fileKey, String systemKey, int def, int min, int max) {
+        String v = file.get(fileKey);
         if (v != null) {
             try { return clamp(Integer.parseInt(v), min, max); }
             catch (Throwable ignored) { }
@@ -161,7 +186,12 @@ public final class ModuleSettings {
     }
 
     public static String getString(Context ctx, String fileKey, String systemKey, String def) {
-        String v = readAll(ctx).get(fileKey);
+        return stringFrom(ctx, readAll(ctx), fileKey, systemKey, def);
+    }
+
+    private static String stringFrom(Context ctx, Map<String, String> file,
+            String fileKey, String systemKey, String def) {
+        String v = file.get(fileKey);
         if (v != null) return v;
         try {
             String s = Settings.System.getString(ctx.getContentResolver(), systemKey);
@@ -171,22 +201,67 @@ public final class ModuleSettings {
         }
     }
 
-    public static void setFlag(Context ctx, String fileKey, boolean value) {
+    public static synchronized void setFlag(Context ctx, String fileKey, boolean value) {
         Map<String, String> all = readAll(ctx);
         all.put(fileKey, value ? "1" : "0");
         writeAll(ctx, all);
     }
 
-    public static void setInt(Context ctx, String fileKey, int value) {
+    public static synchronized void setInt(Context ctx, String fileKey, int value) {
         Map<String, String> all = readAll(ctx);
         all.put(fileKey, Integer.toString(value));
         writeAll(ctx, all);
     }
 
-    public static void setString(Context ctx, String fileKey, String value) {
+    public static synchronized void setString(Context ctx, String fileKey, String value) {
         Map<String, String> all = readAll(ctx);
         all.put(fileKey, value == null ? "" : value);
         writeAll(ctx, all);
+    }
+
+
+    /** All effective values from one read of the settings file (plus adb fallbacks). */
+    public static final class Values {
+        public boolean stackEnabled;
+        public int stackSpacing;
+        public int stackScaleStep;
+        public boolean hapticFeedback;
+        public boolean hideScreenshot;
+        public boolean disableSelection;
+        public boolean hideClearAll;
+        public boolean dockEnabled;
+        public String dockApps;
+        public boolean dockFollowShape;
+    }
+
+    /**
+     * One consistent snapshot for the provider: the file is read exactly once, so a write
+     * landing mid-read cannot mix old and new values across keys.
+     */
+    public static Values snapshot(Context ctx) {
+        Map<String, String> file = readAll(ctx);
+        Values v = new Values();
+        v.stackEnabled = flagFrom(ctx, file, F_STACK_ENABLED, KEY_STACK_ENABLED,
+                DEFAULT_STACK_ENABLED);
+        v.stackSpacing = intFrom(ctx, file, F_STACK_SPACING, KEY_STACK_SPACING,
+                DEFAULT_STACK_SPACING, MIN_STACK_SPACING, MAX_STACK_SPACING);
+        v.stackScaleStep = intFrom(ctx, file, F_STACK_SCALE_STEP, KEY_STACK_SCALE_STEP,
+                DEFAULT_STACK_SCALE_STEP, MIN_STACK_SCALE_STEP, MAX_STACK_SCALE_STEP);
+        v.hapticFeedback = flagFrom(ctx, file, F_HAPTIC, KEY_HAPTIC, DEFAULT_HAPTIC);
+        v.hideScreenshot = flagFrom(ctx, file, F_HIDE_SCREENSHOT, KEY_HIDE_SCREENSHOT,
+                DEFAULT_HIDE_SCREENSHOT);
+        v.disableSelection = flagFrom(ctx, file, F_DISABLE_SELECTION, KEY_DISABLE_SELECTION,
+                DEFAULT_DISABLE_SELECTION);
+        v.hideClearAll = flagFrom(ctx, file, F_HIDE_CLEAR_ALL, KEY_HIDE_CLEAR_ALL,
+                DEFAULT_HIDE_CLEAR_ALL);
+        v.dockEnabled = flagFrom(ctx, file, F_DOCK, KEY_DOCK, DEFAULT_DOCK_ENABLED);
+        String rawApps = stringFrom(ctx, file, F_DOCK_APPS, KEY_DOCK_APPS, "");
+        List<String> apps = parsePackageList(rawApps);
+        if (apps.size() > MAX_DOCK_APPS) apps = apps.subList(0, MAX_DOCK_APPS);
+        v.dockApps = joinPackageList(apps);
+        v.dockFollowShape = flagFrom(ctx, file, F_DOCK_FOLLOW_SHAPE, KEY_DOCK_FOLLOW_SHAPE,
+                DEFAULT_DOCK_FOLLOW_SHAPE);
+        return v;
     }
 
     // ------------------------------------------------------------------ convenience accessors

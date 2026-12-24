@@ -18,7 +18,17 @@ public final class StackPose {
 
     private StackPose() {}
 
-    /** Apply CardSettle's final-axis correction to a computed pose. */
+    /**
+     * Anchor a pose to the pre-jump rendered position.
+     *
+     * The pose must have been computed at {@code offset + residual} (the offset CardSettle
+     * restored), not at the raw offset. compute() already returns a translation relative to the
+     * offset it was given, so feeding it the raw jumped offset and then adding the residual here
+     * compensates the jump twice. Feeding it the restored offset keeps scale and stacked
+     * position at their pre-jump values, and adding the residual to the translation then cancels
+     * the jump in the rendered position (natural + translation), which is the single absorption
+     * CardSettle intends.
+     */
     public static float applyPositionResidual(float[] pose, float residual) {
         if (pose == null || pose.length < 2) {
             throw new IllegalArgumentException("pose must contain scale and translation");

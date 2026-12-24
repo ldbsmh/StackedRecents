@@ -31,21 +31,40 @@ final class HookTransactions {
     /** Hook an already-resolved method inside the current transaction. */
     static XC_MethodHook.Unhook hookMethod(java.lang.reflect.Member method,
             XC_MethodHook callback) {
+        // Same validate-before-register rule as findAndHookMethod: never orphan a live hook.
+        Transaction transaction = requireTransaction(String.valueOf(method));
         XC_MethodHook.Unhook unhook = XposedBridge.hookMethod(method, callback);
-        track(unhook);
+        try {
+            track(transaction, unhook);
+        } catch (Throwable t) {
+            unhookQuietly(unhook);
+            throw t;
+        }
         return unhook;
     }
 
     static XC_MethodHook.Unhook findAndHookMethod(Class<?> clazz, String method,
             Object... parameterTypesAndCallback) {
+        // Validate the transaction BEFORE registering. Registering first and tracking second
+        // left an orphan hook behind whenever track() threw (no transaction on this thread):
+        // the hook was live, nobody held its Unhook handle, rollback could not remove it, and
+        // a retry stacked a duplicate on top.
+        Transaction transaction = requireTransaction(clazz.getName() + "#" + method);
         XC_MethodHook.Unhook unhook = XposedHelpers.findAndHookMethod(
                 clazz, method, parameterTypesAndCallback);
-        track(unhook);
+        try {
+            track(transaction, unhook);
+        } catch (Throwable t) {
+            // Tracking failed after the hook went live: remove it again rather than orphan it.
+            unhookQuietly(unhook);
+            throw t;
+        }
         return unhook;
     }
 
     static Set<XC_MethodHook.Unhook> hookAllMethods(Class<?> clazz, String method,
             XC_MethodHook callback) {
+        Transaction transaction = requireTransaction(clazz.getName() + "#" + method);
         Set<XC_MethodHook.Unhook> hooks = XposedBridge.hookAllMethods(clazz, method, callback);
         if (hooks == null || hooks.isEmpty()) {
             /*
@@ -57,28 +76,53 @@ final class HookTransactions {
             throw new IllegalStateException("hookAllMethods found no match: "
                     + clazz.getName() + "#" + method);
         }
-        for (XC_MethodHook.Unhook hook : hooks) track(hook);
+        try {
+            for (XC_MethodHook.Unhook hook : hooks) track(transaction, hook);
+        } catch (Throwable t) {
+            // Partial success then failure: roll back every handle this call registered,
+            // including any already tracked, so none of them is orphaned.
+            transaction.hooks.removeAll(hooks);
+            for (XC_MethodHook.Unhook hook : hooks) unhookQuietly(hook);
+            throw t;
+        }
         return hooks;
     }
 
     static void unhookAllCommitted() {
         synchronized (COMMITTED) {
             for (int i = COMMITTED.size() - 1; i >= 0; i--) {
-                try {
-                    COMMITTED.get(i).unhook();
-                } catch (Throwable t) {
-                }
+                unhookQuietly(COMMITTED.get(i));
             }
             COMMITTED.clear();
         }
+        // RecentsExtras registers its initOverlay hooks at runtime, from a constructor
+        // callback, where no install transaction exists; they live in its own registry.
+        // Release them (and clear its hooked-class markers) with everything else.
+        RecentsExtras.releaseOverlayHooks();
     }
 
-    private static void track(XC_MethodHook.Unhook hook) {
+    /** The current thread's transaction, or throw before anything is registered. */
+    private static Transaction requireTransaction(String what) {
         Transaction transaction = CURRENT.get();
         if (transaction == null) {
-            throw new IllegalStateException("Hook registered outside transaction");
+            throw new IllegalStateException("Hook registered outside transaction: " + what);
+        }
+        return transaction;
+    }
+
+    private static void track(Transaction transaction, XC_MethodHook.Unhook hook) {
+        if (transaction.finished || CURRENT.get() != transaction) {
+            throw new IllegalStateException(
+                    "Hook registered outside transaction: " + transaction.name);
         }
         transaction.hooks.add(hook);
+    }
+
+    private static void unhookQuietly(XC_MethodHook.Unhook hook) {
+        try {
+            hook.unhook();
+        } catch (Throwable t) {
+        }
     }
 
     static final class Transaction {
@@ -100,10 +144,7 @@ final class HookTransactions {
         void rollback() {
             if (finished) return;
             for (int i = hooks.size() - 1; i >= 0; i--) {
-                try {
-                    hooks.get(i).unhook();
-                } catch (Throwable t) {
-                }
+                unhookQuietly(hooks.get(i));
             }
             finished = true;
             CURRENT.remove();
