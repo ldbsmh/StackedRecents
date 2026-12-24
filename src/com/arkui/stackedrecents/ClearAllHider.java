@@ -38,7 +38,7 @@ public final class ClearAllHider {
     private static Class<?> sUiStateClass;
     private static volatile boolean sHide = true;
     private static volatile long sHideReadAt;
-    private static final long HIDE_CACHE_MS = 1000L;
+    private static final long HIDE_CACHE_MS = 250L;
 
     private ClearAllHider() {}
 
