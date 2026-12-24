@@ -238,7 +238,7 @@ public final class StackGeometry {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
                         View v = (View) p.thisObject;
                         ensureDrawingOrderEnabled(v);
-                        readPrefs(v.getContext(), true);
+                        readPrefs(v, true);
                         update(v);
                     }
                 });
@@ -555,7 +555,8 @@ public final class StackGeometry {
 
     // ------------------------------------------------------------- preference
 
-    private static void readPrefs(Context ctx, boolean force) {
+    private static void readPrefs(View recents, boolean force) {
+        Context ctx = recents.getContext();
         long now = System.currentTimeMillis();
         if (!force && now - sLastPrefRead < 1000L) return;
         sLastPrefRead = now;
@@ -570,7 +571,7 @@ public final class StackGeometry {
         }
         // Optional PLE-derived tweaks (screenshot button / selection). Read on the same 1 s
         // cadence; cheap (two Settings reads, no view work unless a state change is needed).
-        RecentsExtras.readPrefs(ctx);
+        RecentsExtras.readPrefs(ctx, recents);
     }
 
     // ---------------------------------------------------------------- geometry
@@ -585,7 +586,7 @@ public final class StackGeometry {
         // transforms on screen (fail closed).
         boolean posesRefreshed = false;
         try {
-            readPrefs(recents.getContext(), false);
+            readPrefs(recents, false);
             // Rebuild once in the update/layout path. getChildDrawingOrder() then performs only
             // an array lookup for each drawing slot.
             DRAW_ORDER_CACHE.put(group, buildTaskDrawingOrder(group, group.getChildCount()));

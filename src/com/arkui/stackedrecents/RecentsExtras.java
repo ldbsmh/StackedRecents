@@ -87,8 +87,17 @@ final class RecentsExtras {
      * StackGeometry.install() calls it that way.
      */
     static void install(ClassLoader cl) {
-        installTweak("RECENTS_EXTRAS_DISABLE_SELECTION", cl, true);
-        installTweak("RECENTS_EXTRAS_OVERVIEW_ACTIONS", cl, false);
+        installTweak("RECENTS_EXTRAS_DISABLE_SELECTION", cl, TWEAK_DISABLE_SELECTION);
+        // The two overview-actions hooks get separate transactions. onFinishInflate is
+        // declared by OverviewActionsView, but onAttachedToWindow may only be inherited
+        // from View, and XposedHelpers.findAndHookMethod resolves declared methods only:
+        // it throws NoSuchMethodError for the inherited one. Sharing one transaction made
+        // that throw roll back the (working) onFinishInflate hook too, silently killing
+        // both button hides. Before transactions existed the inflate hook survived as an
+        // orphan and the attach failure was swallowed, which is why this only broke when
+        // the hooks were brought under transaction management.
+        installTweak("RECENTS_EXTRAS_OVERVIEW_ACTIONS_INFLATE", cl, TWEAK_ACTIONS_INFLATE);
+        installTweak("RECENTS_EXTRAS_OVERVIEW_ACTIONS_ATTACH", cl, TWEAK_ACTIONS_ATTACH);
         // Dock setup is independent and has no required native hook signatures.
         try {
             RecentsDock.install(cl);
@@ -97,11 +106,15 @@ final class RecentsExtras {
         }
     }
 
-    private static void installTweak(String name, ClassLoader cl, boolean disableSelection) {
+    private static final int TWEAK_DISABLE_SELECTION = 0;
+    private static final int TWEAK_ACTIONS_INFLATE = 1;
+    private static final int TWEAK_ACTIONS_ATTACH = 2;
+
+    private static void installTweak(String name, ClassLoader cl, int tweak) {
         HookTransactions.Transaction transaction = HookTransactions.begin(name);
         try {
-            if (disableSelection) hookDisableSelection(cl);
-            else hookOverviewActions(cl);
+            if (tweak == TWEAK_DISABLE_SELECTION) hookDisableSelection(cl);
+            else hookOverviewActions(cl, tweak == TWEAK_ACTIONS_ATTACH);
             transaction.commit();
         } catch (Throwable t) {
             transaction.rollback();
@@ -132,6 +145,18 @@ final class RecentsExtras {
 
     /** Read the two switches. Called on every update() (same cadence as stack prefs). */
     static void readPrefs(android.content.Context ctx) {
+        readPrefs(ctx, null);
+    }
+
+    /**
+     * As above, plus lazy button discovery from the RecentsView hierarchy. The inflate
+     * hook binds the buttons when the actions row is created, but an actions view that
+     * was already inflated before this module installed (cold boot) never re-fires it,
+     * and the attach hook may not exist on builds where OverviewActionsView does not
+     * override onAttachedToWindow. Searching from the recents root (same id lookup the
+     * Dock uses) binds them on the first overview update instead.
+     */
+    static void readPrefs(android.content.Context ctx, View recents) {
         try {
             LauncherSettings s = LauncherSettings.get(ctx);
             sRemoveScreenshot = s.hideScreenshot;
@@ -140,7 +165,21 @@ final class RecentsExtras {
             sRemoveScreenshot = false;
             sDisableSelection = false;
         }
+        if (recents != null && (sRemoveScreenshot || sDisableSelection)
+                && (sHiddenScreenshot.get() == null || sHiddenSelect.get() == null)) {
+            bindFromRecents(recents);
+        }
         applyVisibility();
+    }
+
+    /** Find overview_actions_view from the recents root and bind its buttons. */
+    private static void bindFromRecents(View recents) {
+        try {
+            View root = recents;
+            while (root.getParent() instanceof View) root = (View) root.getParent();
+            View actions = findViewById(root, "overview_actions_view");
+            if (actions != null) bindOverviewActions(actions);
+        } catch (Throwable ignored) {}
     }
 
     // --------------------------------------------------------- 1. disable selection (hook)
@@ -217,20 +256,23 @@ final class RecentsExtras {
      * visibility in `updateVisibilities`), hence the OnPreDrawListener that re-applies GONE
      * before every frame while the switch is on. Same approach as PLE.
      */
-    private static void hookOverviewActions(ClassLoader cl) throws Throwable {
+    private static void hookOverviewActions(ClassLoader cl, boolean attach) throws Throwable {
         final Class<?> actionsViewClass = XposedHelpers.findClass(
                 "com.android.quickstep.views.OverviewActionsView", cl);
 
-        HookTransactions.findAndHookMethod(actionsViewClass, "onFinishInflate",
-                new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam p) {
-                        final View self = (View) p.thisObject;
-                        bindOverviewActions(self);
-                    }
-                });
-
+        if (!attach) {
+            HookTransactions.findAndHookMethod(actionsViewClass, "onFinishInflate",
+                    new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            final View self = (View) p.thisObject;
+                            bindOverviewActions(self);
+                        }
+                    });
+            return;
+        }
         // The actions view is reused across overview sessions; when it is attached again the
-        // buttons may have been re-shown. Re-apply on every attach.
+        // buttons may have been re-shown. Re-apply on every attach. Optional: only present
+        // on builds where OverviewActionsView overrides onAttachedToWindow (see install()).
         HookTransactions.findAndHookMethod(actionsViewClass, "onAttachedToWindow",
                 new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
@@ -255,7 +297,16 @@ final class RecentsExtras {
     private static View findViewById(View root, String idName) {
         try {
             Resources res = root.getContext().getResources();
-            int id = res.getIdentifier(idName, "id", root.getContext().getPackageName());
+            // Ids are declared by launcher3 but the running package is nexuslauncher;
+            // try both (same order as RecentsDock's actions-view lookup).
+            String[] packages = new String[] {
+                    "com.android.launcher3", root.getContext().getPackageName()};
+            int id = 0;
+            for (String pkg : packages) {
+                if (pkg == null || pkg.length() == 0) continue;
+                id = res.getIdentifier(idName, "id", pkg);
+                if (id != 0) break;
+            }
             if (id == 0) return null;
             return root.findViewById(id);
         } catch (Throwable t) {
