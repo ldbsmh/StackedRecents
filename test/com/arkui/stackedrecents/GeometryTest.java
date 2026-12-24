@@ -170,73 +170,8 @@ public final class GeometryTest {
         float[] fallback = StackPose.compute(W, SP, STRIDE + INSET, 1f, 1f, 0.28f, 0.025f, 0f);
         ok("fallback viewport still pulls in", fallback[1] < -50f && fallback[1] > -300f);
 
-        // 9. Alpha composition: pose alpha must track the card actively, not only when
-        //    the Launcher re-applies its own alpha channels, and must never compound.
-        float[] alpha = StackPose.newAlphaState();
-        ok("alpha push before native observed is skipped",
-                Float.isNaN(StackPose.alphaOnPoseChange(alpha, 0.85f)));
-        near("native apply composes pose alpha",
-                StackPose.alphaOnNativeApply(alpha, 1f, 0.85f), 0.85f, 1e-6f);
-        // Card swiped to centre: pose alpha back to 1 without any native apply.
-        near("pose change pushes alpha back to native",
-                StackPose.alphaOnPoseChange(alpha, 1f), 1f, 1e-6f);
-        near("pose change fades again",
-                StackPose.alphaOnPoseChange(alpha, 0.9f), 0.9f, 1e-6f);
-        // Native apply early-return (view alpha still our result) must not compound.
-        near("native early-return does not compound",
-                StackPose.alphaOnNativeApply(alpha, 0.9f, 0.9f), 0.9f, 1e-6f);
-        near("native early-return with new pose recomposes from native",
-                StackPose.alphaOnNativeApply(alpha, 0.9f, 0.8f), 0.8f, 1e-6f);
-        // Launcher writes a new native alpha (e.g. state transition): it wins.
-        near("new native alpha wins",
-                StackPose.alphaOnNativeApply(alpha, 0.5f, 0.8f), 0.4f, 1e-6f);
-        near("clear restores native alpha", StackPose.alphaOnClear(alpha), 0.5f, 1e-6f);
-        float[] alphaUnknown = StackPose.newAlphaState();
-        ok("clear before native observed is skipped",
-                Float.isNaN(StackPose.alphaOnClear(alphaUnknown)));
-
-        // 10. Live-tile sync: folding the pose into TaskViewSimulator fields must make
-        //     the live surface undergo exactly pose ∘ native, for any pivot/centre.
-        //     Native chain (scroll/native translation omitted, common to both):
-        //     S_recents(pivot) ∘ S_carousel(pivot). Synced chain inserts the deltas
-        //     before the carousel scale and multiplies carousel by the pose scale.
-        float[][] liveCases = {
-            // poseScale, poseTrans, centreP, centreS, pivotP, pivotS, carousel, recents
-            {0.96f, 42f, 540f, 1200f, 500f, 1150f, 1f, 1f},     // rest, near centre
-            {0.93f, 180f, -340f, 1200f, 500f, 1150f, 1f, 1f},   // swiped a page away
-            {1.03f, -120f, 1420f, 1200f, 500f, 1150f, 1f, 1f},  // pull-in side, grown
-            {0.90f, 90f, 300f, 800f, 480f, 760f, 0.85f, 1.1f},  // grid/recents scales live
-            {1f, 0f, 540f, 1200f, 500f, 1150f, 1f, 1f},         // identity pose
-        };
-        float[][] points = {{100f, 300f}, {980f, 300f}, {100f, 2100f}, {540f, 1200f}};
-        for (int ci = 0; ci < liveCases.length; ci++) {
-            float[] lc = liveCases[ci];
-            float[] sync = StackPose.liveTileSync(lc[0], lc[1], 0.9f,
-                    lc[2], lc[3], lc[4], lc[5], lc[6], lc[7]);
-            near("live sync carousel case " + ci, sync[0], lc[6] * lc[0], 1e-6f);
-            near("live sync alpha case " + ci, sync[3], 0.9f, 1e-6f);
-            for (int pi = 0; pi < points.length; pi++) {
-                float px = points[pi][0], py = points[pi][1];
-                // Desired: native, then pose (scale about centre, + translation primary).
-                float nx = lc[4] + lc[7] * (lc[4] + lc[6] * (px - lc[4]) - lc[4]);
-                float ny = lc[5] + lc[7] * (lc[5] + lc[6] * (py - lc[5]) - lc[5]);
-                float wantX = lc[2] + lc[0] * (nx - lc[2]) + lc[1];
-                float wantY = lc[3] + lc[0] * (ny - lc[3]);
-                // Synced simulator chain.
-                float gotX = lc[4] + lc[7] * (lc[4] + sync[0] * (px + sync[1] - lc[4]) - lc[4]);
-                float gotY = lc[5] + lc[7] * (lc[5] + sync[0] * (py + sync[2] - lc[5]) - lc[5]);
-                near("live sync x case " + ci + " point " + pi, gotX, wantX, 1e-2f);
-                near("live sync y case " + ci + " point " + pi, gotY, wantY, 1e-2f);
-            }
-        }
-        float[] degenerate = StackPose.liveTileSync(0.95f, 30f, 0.9f,
-                540f, 1200f, 500f, 1150f, 0f, 1f);
-        near("live sync degenerate carousel keeps native", degenerate[0], 0f, 0f);
-        near("live sync degenerate delta primary", degenerate[1], 0f, 0f);
-        near("live sync degenerate alpha", degenerate[3], 1f, 0f);
-
-        // 11. Post-entry heal: switch the running card to a screenshot once the
-        //     entry settles, once per overview session, bounded retries.
+        // 9. Post-entry heal: switch the running card to a screenshot once the
+        //    entry settles, once per overview session, bounded retries.
         ok("heal now when settled with running task",
                 StackPose.healDecision(true, 1f, true, false, 0, 10)
                         == StackPose.HEAL_NOW);

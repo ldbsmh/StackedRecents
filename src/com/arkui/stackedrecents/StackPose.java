@@ -139,68 +139,20 @@ public final class StackPose {
     }
 
     /*
-     * Live-tile synchronisation for the running task.
-     *
-     * The first card when entering overview from an app is not a snapshot: it is the
-     * app's live surface, positioned by TaskViewSimulator's matrix (task rect +
-     * taskPrimary/SecondaryTranslation, then carouselScale about a fixed pivot, then
-     * scroll, then recentsViewScale about the same pivot). That matrix is built from
-     * simulator fields the Launcher copies specific native translations into; the pose
-     * this module composes onto the TaskView (scale about the card centre + primary
-     * translation) never reaches it. The card outline therefore moves/scales with the
-     * pose while the live content stays at the native rect - the few-px content vs
-     * outline misalignment seen only on the running card. (PR #9's snapshot-radius sync
-     * cannot help: there is no snapshot on this path.)
-     *
-     * To make the surface undergo the same pose transform as the view, fold the pose
-     * into the simulator fields for the duration of one apply():
-     *   carouselScale' = carouselScale * poseScale
-     *   taskPrimaryTranslation   += deltaPrimary
-     *   taskSecondaryTranslation += deltaSecondary
-     *   targetAlpha *= poseAlpha
-     * Scaling about the simulator pivot instead of the card centre shifts the surface
-     * by (1 - poseScale) * (centre - pivot) relative to the view; the deltas cancel
-     * that and add the pose translation. The deltas are added before the carousel and
-     * recents scales in the matrix chain, so they are divided by the composed scale
-     * they will be multiplied by. With that, surface transform = pose ∘ native.
-     */
-
-    /**
-     * @return {newCarouselScale, deltaPrimary, deltaSecondary, alphaFactor}; identity
-     *         deltas when any scale in the chain is degenerate (surface collapsed).
-     */
-    public static float[] liveTileSync(float poseScale, float poseTranslation, float poseAlpha,
-            float centrePrimary, float centreSecondary,
-            float pivotPrimary, float pivotSecondary,
-            float carouselScale, float recentsScale) {
-        float composed = poseScale * carouselScale * recentsScale;
-        if (composed == 0f || Float.isNaN(composed)) {
-            return new float[] {carouselScale, 0f, 0f, 1f};
-        }
-        float deltaPrimary = (poseTranslation
-                + (1f - poseScale) * (centrePrimary - pivotPrimary)) / composed;
-        float deltaSecondary = (1f - poseScale) * (centreSecondary - pivotSecondary) / composed;
-        return new float[] {carouselScale * poseScale, deltaPrimary, deltaSecondary, poseAlpha};
-    }
-
-    /*
      * Post-entry heal decision.
      *
-     * On device, the running card's content vs outline misalignment survives both the
-     * snapshot-radius sync and the live-tile simulator fold, but taking a system
-     * screenshot makes it disappear for the rest of the overview session. A screenshot
-     * ends live-tile mode: the screenshot UI window / WM cancels or finishes the
-     * recents animation, which routes through RecentsAnimationListener
-     * .onSwitchToScreenshot() -> RecentsView.switchToScreenshot() (fresh
-     * screenshotTask bitmap into the thumbnail, setShowScreenshot(true)) and
-     * onRecentsAnimationComplete() (setRunningTaskViewShowScreenshot(true),
-     * setCurrentTask(-1)). From then on the first card is an ordinary snapshot drawn
-     * inside the TaskView, so it follows the posed outline exactly - which is why
-     * only the first card was wrong and why the fix is permanent within the session.
+     * The running card (current app entering overview) shows the app's live surface,
+     * positioned outside the TaskView, so its content sits a few px off the posed
+     * outline; every other card is a snapshot inside its TaskView and follows the
+     * outline exactly. Taking a system screenshot makes the misalignment disappear
+     * for the rest of the session because a screenshot ends live-tile mode:
+     * RecentsAnimationListener.onSwitchToScreenshot() ->
+     * RecentsView.switchToScreenshot() captures a fresh bitmap into the thumbnail
+     * (setShowScreenshot(true)), after which the first card is an ordinary snapshot.
      *
      * So run that same switch proactively once the entry has settled (stack amount
-     * back to 1, i.e. fullscreenProgress 0), instead of waiting for a screenshot.
-     * This decision is pure so the scheduling policy can be tested off-device.
+     * back to 1, i.e. fullscreenProgress 0), once per overview session. Pure so the
+     * scheduling policy can be tested off-device.
      */
     public static final int HEAL_NONE = 0;
     public static final int HEAL_NOW = 1;
@@ -220,69 +172,6 @@ public final class StackPose {
         if (!active || alreadyHealed || !hasRunningTask) return HEAL_NONE;
         if (amount >= 0.999f) return HEAL_NOW;
         return attempts < maxAttempts ? HEAL_RETRY : HEAL_GIVE_UP;
-    }
-
-    /*
-     * Alpha composition state: {nativeAlpha, poseAlpha, resultAlpha, nativeKnown}.
-     *
-     * The pose alpha cannot just be multiplied in from the MultiValueAlpha.apply() hook:
-     * that hook only runs when the Launcher recomputes its own alpha channels, while the
-     * pose alpha changes on every swipe frame. A card that was deep in the stack (pose
-     * alpha ~0.85) and is swiped to the centre (pose alpha 1) would keep the stale 0.85
-     * until some unrelated Launcher state change re-applied alpha - the card stays
-     * translucent and the card behind ghosts through it. So StackGeometry also pushes
-     * alpha actively when the pose alpha changes, using the last native alpha the hook
-     * observed. These transitions are pure so they can be tested off-device.
-     */
-
-    /** Fresh alpha state; native alpha unknown until the Launcher applies alpha once. */
-    public static float[] newAlphaState() {
-        return new float[] {1f, 1f, 1f, 0f};
-    }
-
-    /**
-     * The Launcher's MultiValueAlpha.apply() just ran and the view alpha is
-     * {@code currentAlpha}. Normally that is the freshly assigned native alpha and the
-     * pose factor multiplies on top. But apply() can also early-return without touching
-     * the view (aggregated value unchanged), in which case currentAlpha is still our
-     * previous result and multiplying again would compound the fade every call; that
-     * case is recognised by currentAlpha equalling the previous result.
-     *
-     * @return alpha to set on the view
-     */
-    public static float alphaOnNativeApply(float[] state, float currentAlpha, float poseAlpha) {
-        if (state[3] != 0f && currentAlpha == state[2]) {
-            // No native reset happened; keep the recorded native alpha.
-            state[1] = poseAlpha;
-            state[2] = state[0] * poseAlpha;
-            return state[2];
-        }
-        state[0] = currentAlpha;
-        state[1] = poseAlpha;
-        state[2] = currentAlpha * poseAlpha;
-        state[3] = 1f;
-        return state[2];
-    }
-
-    /**
-     * The pose alpha changed outside any Launcher alpha apply; push the recomposed
-     * alpha actively. Returns NaN when the native alpha was never observed, in which
-     * case the caller must not touch the view alpha (it may be a native 0 hiding the
-     * card) and the next native apply will compose correctly via alphaOnNativeApply.
-     */
-    public static float alphaOnPoseChange(float[] state, float poseAlpha) {
-        if (state[3] == 0f) return Float.NaN;
-        state[1] = poseAlpha;
-        state[2] = state[0] * poseAlpha;
-        return state[2];
-    }
-
-    /** Pose removed: restore the native alpha. NaN when native was never observed. */
-    public static float alphaOnClear(float[] state) {
-        if (state[3] == 0f) return Float.NaN;
-        state[1] = 1f;
-        state[2] = state[0];
-        return state[2];
     }
 
     private static float clamp(float value, float min, float max) {
