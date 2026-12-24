@@ -558,7 +558,9 @@ public final class StackGeometry {
     private static void readPrefs(View recents, boolean force) {
         Context ctx = recents.getContext();
         long now = System.currentTimeMillis();
-        if (!force && now - sLastPrefRead < 1000L) return;
+        // LauncherSettings.get() is memory-only now (background refresh), so this gate
+        // only throttles field copying; 250 ms keeps a settings change landing ~1 s.
+        if (!force && now - sLastPrefRead < 250L) return;
         sLastPrefRead = now;
         try {
             LauncherSettings s = LauncherSettings.get(ctx);

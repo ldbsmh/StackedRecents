@@ -76,7 +76,10 @@ final class RecentsDock {
     private static final WeakHashMap<View, Boolean> APPLIED_ROW_VISIBLE = new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> PENDING_ROW_VISIBLE = new WeakHashMap<>();
     private static final long COUNT_CHECK_INTERVAL_MS = 150L;
-    private static final long PREF_READ_INTERVAL_MS = 1000L;
+    private static final long PREF_READ_INTERVAL_MS = 250L;
+    /** PackageManager icon/label/launch-intent resolution runs here, never on the main thread. */
+    private static final java.util.concurrent.Executor ICON_EXECUTOR =
+            StaleCache.newDaemonExecutor("stacked-recents-dock-icons");
     private static volatile Method sGetTaskViewCount;
     private static volatile int sActionsViewId;
     private static volatile boolean sActionsViewIdResolved;
@@ -676,6 +679,7 @@ final class RecentsDock {
         private final int touchSlop;
         private final List<Icon> icons = new ArrayList<>();
         private String loadedApps = "\u0000";
+        private int iconLoadGeneration;
         private boolean loadedFollowShape = true;
         private View pressed;
         private int activeIndex = -1;
@@ -685,12 +689,15 @@ final class RecentsDock {
             final String pkg;
             final Drawable drawable;
             final CharSequence label;
+            /** Resolved with the icon on the background thread; tap handling does no IPC. */
+            final Intent launchIntent;
             View view;
 
-            Icon(String pkg, Drawable drawable, CharSequence label) {
+            Icon(String pkg, Drawable drawable, CharSequence label, Intent launchIntent) {
                 this.pkg = pkg;
                 this.drawable = drawable;
                 this.label = label;
+                this.launchIntent = launchIntent;
             }
         }
 
@@ -773,29 +780,50 @@ final class RecentsDock {
             if (current != null) reloadIfChanged(current);
         }
 
-        /** Rebuild the icon row when the setting changed (or on first fill). */
+        /**
+         * Rebuild the icon row when the setting changed (or on first fill). PackageManager
+         * resolution (Binder IPC + resource loading) runs on ICON_EXECUTOR; only the view
+         * rebuild is posted back to the main thread, and a superseded load is dropped.
+         */
         void reloadIfChanged(String appsRaw) {
             boolean followShape = sFollowIconShape;
             if (loadedApps.equals(appsRaw) && loadedFollowShape == followShape) return;
             loadedApps = appsRaw;
             loadedFollowShape = followShape;
-            row.removeAllViews();
-            icons.clear();
-            loadIcons(appsRaw);
-            for (int i = 0; i < icons.size(); i++) {
-                View icon = makeIcon(icons.get(i));
-                icons.get(i).view = icon;
-                row.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
-                if (i < icons.size() - 1) {
-                    View spacer = new View(getContext());
-                    row.addView(spacer, new LinearLayout.LayoutParams(gap, 1));
+            final int generation = ++iconLoadGeneration;
+            Context app = getContext().getApplicationContext();
+            final Context ctx = app != null ? app : getContext();
+            final String wanted = appsRaw;
+            ICON_EXECUTOR.execute(new Runnable() {
+                @Override public void run() {
+                    final List<Icon> loaded = loadIcons(ctx, wanted);
+                    post(new Runnable() {
+                        @Override public void run() {
+                            if (generation != iconLoadGeneration) return;
+                            row.removeAllViews();
+                            icons.clear();
+                            icons.addAll(loaded);
+                            for (int i = 0; i < icons.size(); i++) {
+                                View icon = makeIcon(icons.get(i));
+                                icons.get(i).view = icon;
+                                row.addView(icon,
+                                        new LinearLayout.LayoutParams(iconSize, iconSize));
+                                if (i < icons.size() - 1) {
+                                    View spacer = new View(getContext());
+                                    row.addView(spacer, new LinearLayout.LayoutParams(gap, 1));
+                                }
+                            }
+                            requestLayout();
+                        }
+                    });
                 }
-            }
-            requestLayout();
+            });
         }
 
-        private void loadIcons(String appsRaw) {
-            PackageManager pm = getContext().getPackageManager();
+        /** Background thread only: every PackageManager call below is Binder IPC. */
+        private static List<Icon> loadIcons(Context ctx, String appsRaw) {
+            List<Icon> icons = new ArrayList<>();
+            PackageManager pm = ctx.getPackageManager();
             List<String> wanted = new ArrayList<>();
             if (appsRaw != null && appsRaw.length() > 0) {
                 for (String part : appsRaw.split(",")) {
@@ -813,7 +841,8 @@ final class RecentsDock {
             for (String pkg : wanted) {
                 try {
                     ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
-                    icons.add(new Icon(pkg, pm.getApplicationIcon(info), pm.getApplicationLabel(info)));
+                    icons.add(new Icon(pkg, pm.getApplicationIcon(info),
+                            pm.getApplicationLabel(info), pm.getLaunchIntentForPackage(pkg)));
                 } catch (PackageManager.NameNotFoundException ignored) {
                 } catch (RuntimeException t) {
                     XposedBridge.log(TAG + "ICON_FAILED " + t);
@@ -822,21 +851,23 @@ final class RecentsDock {
             if (icons.isEmpty()) {
                 try {
                     Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-                    String self = getContext().getPackageName();
+                    String self = ctx.getPackageName();
                     for (ResolveInfo info : pm.queryIntentActivities(intent, 0)) {
                         if (info.activityInfo == null) continue;
                         String pkg = info.activityInfo.packageName;
-                        if (pkg.equals(self) || containsPackage(pkg)) continue;
-                        icons.add(new Icon(pkg, info.loadIcon(pm), info.loadLabel(pm)));
+                        if (pkg.equals(self) || containsPackage(icons, pkg)) continue;
+                        icons.add(new Icon(pkg, info.loadIcon(pm), info.loadLabel(pm),
+                                pm.getLaunchIntentForPackage(pkg)));
                         if (icons.size() == ModuleSettings.MAX_DOCK_APPS) break;
                     }
                 } catch (RuntimeException t) {
                     XposedBridge.log(TAG + "FALLBACK_FAILED " + t);
                 }
             }
+            return icons;
         }
 
-        private boolean containsPackage(String pkg) {
+        private static boolean containsPackage(List<Icon> icons, String pkg) {
             for (Icon icon : icons) if (icon.pkg.equals(pkg)) return true;
             return false;
         }
@@ -955,7 +986,8 @@ final class RecentsDock {
 
         private void launch(Icon entry) {
             try {
-                Intent intent = getContext().getPackageManager().getLaunchIntentForPackage(entry.pkg);
+                Intent intent = entry.launchIntent != null
+                        ? new Intent(entry.launchIntent) : null;
                 if (intent == null) {
                     intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                             .setPackage(entry.pkg);
