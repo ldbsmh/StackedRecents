@@ -170,6 +170,31 @@ public final class GeometryTest {
         float[] fallback = StackPose.compute(W, SP, STRIDE + INSET, 1f, 1f, 0.28f, 0.025f, 0f);
         ok("fallback viewport still pulls in", fallback[1] < -50f && fallback[1] > -300f);
 
+        // 9. Alpha composition: pose alpha must track the card actively, not only when
+        //    the Launcher re-applies its own alpha channels, and must never compound.
+        float[] alpha = StackPose.newAlphaState();
+        ok("alpha push before native observed is skipped",
+                Float.isNaN(StackPose.alphaOnPoseChange(alpha, 0.85f)));
+        near("native apply composes pose alpha",
+                StackPose.alphaOnNativeApply(alpha, 1f, 0.85f), 0.85f, 1e-6f);
+        // Card swiped to centre: pose alpha back to 1 without any native apply.
+        near("pose change pushes alpha back to native",
+                StackPose.alphaOnPoseChange(alpha, 1f), 1f, 1e-6f);
+        near("pose change fades again",
+                StackPose.alphaOnPoseChange(alpha, 0.9f), 0.9f, 1e-6f);
+        // Native apply early-return (view alpha still our result) must not compound.
+        near("native early-return does not compound",
+                StackPose.alphaOnNativeApply(alpha, 0.9f, 0.9f), 0.9f, 1e-6f);
+        near("native early-return with new pose recomposes from native",
+                StackPose.alphaOnNativeApply(alpha, 0.9f, 0.8f), 0.8f, 1e-6f);
+        // Launcher writes a new native alpha (e.g. state transition): it wins.
+        near("new native alpha wins",
+                StackPose.alphaOnNativeApply(alpha, 0.5f, 0.8f), 0.4f, 1e-6f);
+        near("clear restores native alpha", StackPose.alphaOnClear(alpha), 0.5f, 1e-6f);
+        float[] alphaUnknown = StackPose.newAlphaState();
+        ok("clear before native observed is skipped",
+                Float.isNaN(StackPose.alphaOnClear(alphaUnknown)));
+
         System.out.printf("%n%d checks, %d failures%n", checks, failures);
         if (failures > 0) System.exit(1);
         System.out.println("PASS");
