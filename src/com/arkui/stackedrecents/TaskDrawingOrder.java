@@ -17,9 +17,10 @@ public final class TaskDrawingOrder {
      * replaces already relied on that, and StackPose's "behind" side is the higher-index
      * side). The order therefore depends only on task order, never on the scroll position:
      * it cannot flip at a swipe midpoint. Swiping to an older card pushes the newer cards
-     * off the front slot at their flat page offsets (see StackPose), so the revealed card
-     * ends up fully visible underneath them, and the cards behind it peek out in index
-     * order, each covered by the next.
+     * off the front slot over the top of the deck (see StackPose: pulled in to overlap
+     * the front card, AOSPStackingRecent style), so the revealed card ends up fully
+     * visible underneath them once they clear, and the cards behind it peek out in
+     * index order, each covered by the next.
      *
      * Non-task slots keep their positions, so Launcher chrome is neither promoted nor
      * demoted. A task that has not been laid out yet keeps its index rank: it has no size
