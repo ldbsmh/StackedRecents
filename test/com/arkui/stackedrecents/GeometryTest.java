@@ -19,7 +19,8 @@ public final class GeometryTest {
 
     private static void near(String what, float got, float want, float tol) {
         checks++;
-        if (Math.abs(got - want) > tol) {
+        // !(diff <= tol), not diff > tol: a NaN diff must fail, not slip through.
+        if (!(Math.abs(got - want) <= tol)) {
             failures++;
             System.out.printf("FAIL %s: got %.6f want %.6f%n", what, got, want);
         }
@@ -73,11 +74,37 @@ public final class GeometryTest {
             near("direction=0 keeps alpha", none[2], 1f, 1e-6f);
         }
 
-        // 4c. Position residual is applied to the final translation, not discarded.
-        float[] corrected = StackPose.compute(W, SP, STRIDE, 1f, 1f, 0.28f, 0.025f);
-        float baseTranslation = corrected[1];
-        near("position residual reaches final translation",
-                StackPose.applyPositionResidual(corrected, -120f), baseTranslation - 120f, 1e-6f);
+        // 4c. compute + CardSettle integration: an absorbed offset jump must not move the
+        //     rendered card. The residual restores the offset fed into the geometry and
+        //     anchors the translation, so natural + translation and the scale stay put.
+        //     (Feeding compute() the raw jumped offset and adding the residual to its
+        //     translation compensates the jump twice and throws the card backwards.)
+        CardSettle settle = new CardSettle();
+        float naturalBefore = 2f * STRIDE;
+        settle.update(naturalBefore, naturalBefore, STRIDE, false, 0L);
+        float[] poseBefore = StackPose.compute(W, SP, naturalBefore + settle.positionResidual(),
+                1f, 1f, 0.28f, 0.025f);
+        StackPose.applyPositionResidual(poseBefore, settle.positionResidual());
+        float renderedBefore = naturalBefore + poseBefore[1];
+
+        float naturalAfter = naturalBefore + 800f;   // jump > half a page: absorbed
+        settle.update(naturalAfter, naturalAfter, STRIDE, false, 16L);
+        near("jump absorbed into residual", settle.positionResidual(), -800f, 1e-3f);
+        float[] poseAfter = StackPose.compute(W, SP, naturalAfter + settle.positionResidual(),
+                1f, 1f, 0.28f, 0.025f);
+        StackPose.applyPositionResidual(poseAfter, settle.positionResidual());
+        near("absorbed jump does not move rendered position",
+                naturalAfter + poseAfter[1], renderedBefore, 1e-3f);
+        near("absorbed jump does not change scale", poseAfter[0], poseBefore[0], 1e-6f);
+
+        // The jump back is absorbed the same way: still no rendered movement.
+        settle.update(naturalBefore, naturalBefore, STRIDE, false, 32L);
+        float[] poseBack = StackPose.compute(W, SP, naturalBefore + settle.positionResidual(),
+                1f, 1f, 0.28f, 0.025f);
+        StackPose.applyPositionResidual(poseBack, settle.positionResidual());
+        near("jump back does not move rendered position",
+                naturalBefore + poseBack[1], renderedBefore, 1e-3f);
+        near("jump back does not change scale", poseBack[0], poseBefore[0], 1e-6f);
 
         // 5. amount == 0 is a no-op.
         float[] off = StackPose.compute(W, SP, 5 * STRIDE, 1f, 0f, 0.28f, 0.025f);

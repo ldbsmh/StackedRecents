@@ -46,7 +46,13 @@ public final class CardSettle {
         return 0f;
     }
 
-    /** Position correction to add to the final translation, after the pose is computed. */
+    /**
+     * Residual of the absorbed jump. The caller adds it to the offset fed into the geometry
+     * (restoring the pre-jump offset, so scale and stacked position do not move) and to the
+     * resulting translation (anchoring the rendered position, natural + translation, which
+     * would otherwise follow the jumped natural position). It must not be added to a pose
+     * computed from the raw jumped offset: that translation already compensates the jump.
+     */
     public float positionResidual() {
         return positionResidual;
     }
@@ -82,9 +88,9 @@ public final class CardSettle {
         }
 
         // `distance` currently represents the same laid-out primary-axis value as `natural`
-        // at the call site. Absorbing both would apply the same jump once before geometry and
-        // again after geometry. Keep the legacy accessor for compatibility, but use a single
-        // final-position correction until the caller supplies an independently measured distance.
+        // at the call site, so it must not absorb the jump a second time. Keep the legacy
+        // accessor for compatibility, but carry the jump in the single positionResidual until
+        // the caller supplies an independently measured distance.
         distanceResidual = 0f;
 
         naturalPosition = natural;

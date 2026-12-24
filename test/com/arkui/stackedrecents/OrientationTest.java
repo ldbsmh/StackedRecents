@@ -21,7 +21,8 @@ public final class OrientationTest {
 
     private static void near(String name, float actual, float expected) {
         checks++;
-        if (Math.abs(actual - expected) > 1e-5f) {
+        // !(diff <= tol), not diff > tol: a NaN diff must fail, not slip through.
+        if (!(Math.abs(actual - expected) <= 1e-5f)) {
             failures++;
             System.out.printf("FAIL %s: got %.5f expected %.5f%n", name, actual, expected);
         }

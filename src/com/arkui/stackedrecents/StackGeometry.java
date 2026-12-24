@@ -580,7 +580,7 @@ public final class StackGeometry {
 
             // The task list changed (a card was dismissed): open/refresh the reflow window so the
             // settle absorber does not treat the re-layout as jitter (see openReflow()).
-            trackTaskCount(recents, group);
+            final int taskCount = trackTaskCount(recents, group);
 
             /*
              * Reject a scroll offset that cannot belong to this layout.
@@ -597,6 +597,7 @@ public final class StackGeometry {
 
             final float amount = active ? amount(recents) : 0f;
             boolean changed = false;
+            boolean directionMiss = false;
             boolean needsSettleFrame = false;
             // During a reflow the layout jump is real motion: never let CardSettle hold it.
             final boolean flinging = isFlinging(recents) || inReflow(recents);
@@ -610,12 +611,29 @@ public final class StackGeometry {
                 if (ids != null) {
                     for (int id : ids) live.add(id);
                 }
-                boolean poseChanged = applyPose(child, i, scroll, amount, flinging, orientation);
-                if (poseChanged) {
-                    changed = true;
-                }
+                int poseResult = applyPose(child, i, scroll, amount, flinging, orientation);
+                if ((poseResult & POSE_CHANGED) != 0) changed = true;
+                if ((poseResult & POSE_DIRECTION_MISS) != 0) directionMiss = true;
                 CardSettle cardSettle = SETTLE.get(child);
                 if (cardSettle != null && cardSettle.isSettling()) needsSettleFrame = true;
+            }
+            /*
+             * Direction-miss accounting, once per update() frame for this RecentsView (not once
+             * per card). applyPose() has already cleared the stale poses; with more than one
+             * task the layout may still settle (rotation, a card mid-layout), so retry on the
+             * next animation frame through the settle-frame mechanism. The retry is bounded:
+             * after DIRECTION_MISS_LIMIT consecutive miss frames no further frame is scheduled
+             * until a measurable frame resets the count, so this cannot loop forever. A single
+             * task has no measurable direction by definition and its pose is already cleared,
+             * so it never schedules a retry.
+             */
+            if (directionMiss && taskCount > 1) {
+                Integer prevMisses = DIRECTION_MISSES.get(recents);
+                int misses = (prevMisses == null ? 0 : prevMisses.intValue()) + 1;
+                DIRECTION_MISSES.put(recents, misses);
+                if (misses <= DIRECTION_MISS_LIMIT) needsSettleFrame = true;
+            } else {
+                DIRECTION_MISSES.remove(recents);
             }
             // A task can disappear with its TaskView recycled, which never reaches clearPose().
             LaunchAlign.retainAll(live);
@@ -651,7 +669,8 @@ public final class StackGeometry {
      * Watch the TaskView count. A change means a card was added or dismissed: open the reflow
      * window (onViewRemoved normally does it first; this covers the add / recycle paths too).
      */
-    private static void trackTaskCount(View recents, ViewGroup group) {
+    /** Returns the current TaskView count. */
+    private static int trackTaskCount(View recents, ViewGroup group) {
         int count = 0;
         for (int i = 0; i < group.getChildCount(); i++) {
             if (isTaskView(group.getChildAt(i))) count++;
@@ -659,6 +678,7 @@ public final class StackGeometry {
         Integer prev = LAST_TASK_COUNT.get(recents);
         if (prev != null && prev.intValue() != count) openReflow(recents);
         LAST_TASK_COUNT.put(recents, count);
+        return count;
     }
 
     private static void scheduleSettleFrame(final View recents) {
@@ -710,10 +730,16 @@ public final class StackGeometry {
         int page = Math.max(1, Math.abs(max - min) / Math.max(1, pages - 1));
         return scroll >= min - page && scroll <= max + page;
     }
-    /** Consecutive frames where the primary axis could not be measured; see applyPose(). */
-    private static int sDirectionMisses;
+    /**
+     * Consecutive update() frames where the primary axis could not be measured, per
+     * RecentsView; counted once per frame in update(), not once per card. See applyPose().
+     */
+    private static final Map<View, Integer> DIRECTION_MISSES = new WeakHashMap<>();
     /** Roughly two seconds of frames; enough for a rotation to settle, short enough to recover. */
     private static final int DIRECTION_MISS_LIMIT = 120;
+    /** applyPose() result bits. */
+    private static final int POSE_CHANGED = 1;
+    private static final int POSE_DIRECTION_MISS = 2;
     /** Last orientation log line, so the state is reported once instead of every frame. */
     private static String sLastOrientationLog;
 
@@ -760,13 +786,16 @@ public final class StackGeometry {
         return (1f - bound(fullscreen, 0f, 1f)) * (1f - grid) * (1f - modal);
     }
 
-    /** Port of updateStackedTaskTransform(). Returns true when the pose changed. */
-    private static boolean applyPose(View task, int index, int scroll, float amount,
+    /**
+     * Port of updateStackedTaskTransform(). Returns POSE_CHANGED when the pose changed, plus
+     * POSE_DIRECTION_MISS when no page direction could be measured for this card.
+     */
+    private static int applyPose(View task, int index, int scroll, float amount,
             boolean flinging, StackOrientation orientation) throws Throwable {
         if (amount == 0f || orientation == null
                 || orientation.primarySize(task.getWidth(), task.getHeight()) <= 0f
                 || !(boolean) mIsPageScrollsInitialized.invoke(task.getParent())) {
-            return clearPose(task);
+            return clearPose(task) ? POSE_CHANGED : 0;
         }
 
         ViewGroup parent = (ViewGroup) task.getParent();
@@ -775,23 +804,16 @@ public final class StackGeometry {
         // both landscape rotations without confusing dismiss-gesture direction with page order.
         float direction = pageDirection(parent, index, orientation);
         /*
-         * direction == 0 means the children are not laid out on the primary axis yet - every
-         * getTop() reads the same value, typically in the frames right after a rotation. Leave
-         * the cards alone for this frame: computing a pose from identical offsets is meaningless,
-         * and clearing it instead would make the stack flicker until the layout settles.
+         * direction == 0 means no ordering can be measured: a single card, or neighbours not
+         * laid out yet (typically the frames right after a rotation). Computing a pose from
+         * identical offsets is meaningless, and keeping the previous pose is worse - a card
+         * left alone in the list would carry its stacked scale/translation forever. Clear the
+         * pose back to the native layout and let update() schedule a bounded retry frame while
+         * more than one task remains, so the stack returns as soon as layout settles.
          */
         if (direction == 0f) {
-            // Bounded wait: if the axis never becomes measurable the cards would otherwise keep a
-            // stale pose forever. After a few seconds fall back to the native layout.
-            int misses = sDirectionMisses + 1;
-            sDirectionMisses = misses;
-            if (misses > DIRECTION_MISS_LIMIT) {
-                sDirectionMisses = 0;
-                return clearPose(task);
-            }
-            return false;
+            return (clearPose(task) ? POSE_CHANGED : 0) | POSE_DIRECTION_MISS;
         }
-        sDirectionMisses = 0;
         // Reflow is expressed in carousel pages; keeping the dismissal offset in the same space
         // stops cards from drifting by a whole page.
         float dismiss = dismissTranslation(task);
@@ -817,14 +839,20 @@ public final class StackGeometry {
             settle.update(natural, offset, primarySize + pageSpacing, false,
                     SystemClock.uptimeMillis());
         }
-        // Do not add distanceResidual here: natural and offset are currently the same signal.
-        // CardSettle's correction is applied exactly once after geometry below.
-
-        float[] pose = StackPose.compute(primarySize, pageSpacing, offset, direction, amount,
-                sSpacing, sScaleStep);
-        // CardSettle documents this as a final-translation correction. Apply it after the
-        // geometric pose so position jumps are actually absorbed in the rendered view.
-        StackPose.applyPositionResidual(pose, settle.positionResidual());
+        // Do not add distanceResidual here: natural and offset are currently the same signal,
+        // so the jump is carried by the single positionResidual below.
+        //
+        // The residual goes into the offset fed to the geometry, restoring the pre-jump offset
+        // so scale and stacked position are computed as if the jump had not happened.
+        // applyPositionResidual() then anchors the translation: the rendered position is
+        // natural + translation, and natural has already jumped, so without the anchor the
+        // card would still move by the full jump. (Adding the residual to a pose computed
+        // from the raw offset instead would compensate the jump twice, because that pose's
+        // translation already cancels most of it.)
+        float residual = settle.positionResidual();
+        float[] pose = StackPose.compute(primarySize, pageSpacing, offset + residual, direction,
+                amount, sSpacing, sScaleStep);
+        StackPose.applyPositionResidual(pose, residual);
 
         boolean axisSwitched = false;
         float[] current = POSE.get(task);
@@ -857,7 +885,7 @@ public final class StackGeometry {
         // TaskView instances are recycled. Refresh task-id publication even when the visual pose
         // is unchanged, otherwise a newly assigned task can inherit no launch-origin mapping.
         publishToLaunch(task, pose[0], pose[1], orientation.axis());
-        if (!changed) return false;
+        if (!changed) return 0;
 
         APPLIED.put(task, new float[] {pose[0], pose[1], pose[2], orientation.axis()});
 
@@ -865,7 +893,7 @@ public final class StackGeometry {
         XposedHelpers.callMethod(task, "applyScale");
         XposedHelpers.callMethod(task, orientation.axis() == StackOrientation.AXIS_X
                 ? "applyTranslationX" : "applyTranslationY");
-        return true;
+        return POSE_CHANGED;
     }
 
     private static boolean clearPose(View task) {
@@ -949,20 +977,27 @@ public final class StackGeometry {
             // against one produced a sign that happened to look right only while the special
             // child was at the far end. Compare TaskViews only.
             View self = parent.getChildAt(index);
-            if (!isTaskView(self)) return 0f;
+            // A child that has not been laid out reports getLeft()/getTop() == 0, which is not
+            // a position: comparing against it can flip the sign for a frame (a new card
+            // joining mirrors the stack). Only laid-out cards with a real primary size count,
+            // for self and for the neighbour alike; otherwise give up (0) and let the caller
+            // clear the pose and retry once layout settles.
+            if (!isTaskView(self) || !isLaidOutOnAxis(self, orientation)) return 0f;
             int here = primaryStartOf(parent, index, orientation);
 
             int count = parent.getChildCount();
             // Nearest TaskView neighbours first, then widen: a page added during a load may not
-            // be measured yet, and only laid-out cards carry a meaningful start.
+            // be laid out yet, and only laid-out cards carry a meaningful start.
             for (int step = 1; step < count; step++) {
                 int ahead = index + step;
-                if (ahead < count && isTaskView(parent.getChildAt(ahead))) {
+                if (ahead < count && isTaskView(parent.getChildAt(ahead))
+                        && isLaidOutOnAxis(parent.getChildAt(ahead), orientation)) {
                     int other = primaryStartOf(parent, ahead, orientation);
                     if (other != here) return other > here ? 1f : -1f;
                 }
                 int behind = index - step;
-                if (behind >= 0 && isTaskView(parent.getChildAt(behind))) {
+                if (behind >= 0 && isTaskView(parent.getChildAt(behind))
+                        && isLaidOutOnAxis(parent.getChildAt(behind), orientation)) {
                     int other = primaryStartOf(parent, behind, orientation);
                     if (other != here) return other > here ? -1f : 1f;
                 }
@@ -971,6 +1006,12 @@ public final class StackGeometry {
             // Fall through: without a measurable pair the cards simply do not stack.
         }
         return 0f;
+    }
+
+    /** True when the card has been laid out with a non-zero extent on the primary axis. */
+    private static boolean isLaidOutOnAxis(View child, StackOrientation orientation) {
+        return child.isLaidOut()
+                && orientation.primarySize(child.getWidth(), child.getHeight()) > 0f;
     }
 
     /** Laid-out start of the page at {@code index} on the handler's primary axis. */
