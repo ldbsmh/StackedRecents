@@ -112,9 +112,46 @@ public final class GeometryTest {
         near("amount=0 tx", off[1], 0f, 1e-6f);
         near("amount=0 alpha", off[2], 1f, 1e-6f);
 
-        // 6. Cards already passed (negative offset) keep their page offset untouched.
+        // 6. The stack is symmetric: cards on the passed side (negative offset) compress
+        //    towards the front card with the mirror image of the behind-side pose, instead
+        //    of staying at their flat page offsets with gaps between them.
         float[] passed = StackPose.compute(W, SP, -2 * STRIDE, 1f, 1f, 0.28f, 0.025f);
-        near("passed card tx is zero", passed[1], 0f, 1e-6f);
+        float[] behind2 = StackPose.compute(W, SP, 2 * STRIDE, 1f, 1f, 0.28f, 0.025f);
+        near("passed card tx mirrors behind card", passed[1], -behind2[1], 1e-6f);
+        near("passed card scale mirrors behind card", passed[0], behind2[0], 1e-6f);
+        ok("passed card is pulled towards the front card", passed[1] > 0f);
+        // First passed card exposes the same sliver as the first behind card.
+        float[] firstPassed = StackPose.compute(W, SP, -STRIDE, 1f, 1f, 0.28f, 0.025f);
+        near("first passed card exposure", -(firstPassed[1] - STRIDE) / W, 0.177f, 0.005f);
+
+        // 6b. Symmetry and continuity across the front card: rendered offset is an odd,
+        //     monotonic function of position and scale an even one, with no jump or kink at
+        //     position 0, so a card swiped through the centre moves smoothly and the settle
+        //     residual keeps anchoring it on both sides.
+        float prevRendered = -Float.MAX_VALUE;
+        for (int i = -24; i <= 24; i++) {
+            float pos = i * 0.25f;
+            float[] plus = StackPose.compute(W, SP, pos * STRIDE, 1f, 1f, 0.28f, 0.025f);
+            float[] minus = StackPose.compute(W, SP, -pos * STRIDE, 1f, 1f, 0.28f, 0.025f);
+            near("scale symmetric at position " + pos, minus[0], plus[0], 1e-6f);
+            near("rendered offset antisymmetric at position " + pos,
+                    -pos * STRIDE + minus[1], -(pos * STRIDE + plus[1]), 1e-3f);
+            float rendered = pos * STRIDE + plus[1];
+            ok("rendered offset monotonic at position " + pos, rendered > prevRendered);
+            prevRendered = rendered;
+        }
+        float eps = 0.001f * STRIDE;
+        float renderedBeforeCentre = -eps
+                + StackPose.compute(W, SP, -eps, 1f, 1f, 0.28f, 0.025f)[1];
+        float renderedAfterCentre = eps
+                + StackPose.compute(W, SP, eps, 1f, 1f, 0.28f, 0.025f)[1];
+        ok("no jump through the centre",
+                Math.abs(renderedAfterCentre - renderedBeforeCentre) < 0.01f * STRIDE);
+        // Partial amount (fullscreen/grid/modal gating) stays symmetric too.
+        float[] partialPlus = StackPose.compute(W, SP, 2 * STRIDE, 1f, 0.5f, 0.28f, 0.025f);
+        float[] partialMinus = StackPose.compute(W, SP, -2 * STRIDE, 1f, 0.5f, 0.28f, 0.025f);
+        near("partial amount tx symmetric", partialMinus[1], -partialPlus[1], 1e-6f);
+        near("partial amount scale symmetric", partialMinus[0], partialPlus[0], 1e-6f);
 
         // 7. RTL mirrors the stacking direction. In RTL the older cards sit at negative offsets,
         // so mirroring the input is what mirrors the output.
