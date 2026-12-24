@@ -7,11 +7,12 @@
  * Derived from RecentsView.updateStackedTaskTransform() in the ArkUI Launcher3 tree. Deliberate
  * changes: the original stopped at three cards behind (Math.min(3f, behind) plus an alpha fade
  * that reached 0 at behind == 3); both limits are removed here, so every task in the list
- * participates in the stack and stays fully opaque. The stack is also symmetric: ArkUI only
- * compressed the cards behind the front card and left the cards on the other side at their
- * flat page offsets, so swiping back towards them showed separated cards with gaps. Here both
- * sides compress towards the front card with the same curve (iOS-style deck), which requires
- * the caller to draw nearer cards above farther ones on both sides (see TaskDrawingOrder).
+ * participates in the stack and stays fully opaque. The deck is monotonic, like a row of
+ * cards pushed over: each later (newer) card lies on top of the one before it, for the whole
+ * swipe - the z-order never flips at the midpoint (see TaskDrawingOrder). Cards behind the
+ * front card are therefore offset to the back side (left in LTR, mirrored in RTL), each
+ * successive one peeking out a thinner sliver from behind the card covering it, while cards
+ * already passed keep their flat page offset and slide away on top of the deck.
  */
 package com.arkui.stackedrecents;
 
@@ -59,22 +60,36 @@ public final class StackPose {
         if (direction == 0f) return new float[] {1f, 0f, 1f};
 
         final float stride = Math.max(1f, primarySize + pageSpacing);
+        // Signed page position relative to the front slot. position > 0 is the "behind"
+        // side: older tasks, higher child index, naturally laid out past the front card
+        // (to the right in LTR). position < 0 is the passed side: newer tasks, lower
+        // child index, which the monotonic z-order keeps on top of this card.
         final float position = direction * offset / stride;
-        // Depth is unsigned: both sides of the front card stack. position > 0 is the side
-        // ArkUI compressed ("behind"); position < 0 is the side it left flat, which is the
-        // side revealed when swiping back, and the one that used to show separated cards.
-        final float depth = Math.abs(position);
 
-        // The asymptotic curve exposes a thinner sliver for every successive card without a
-        // hard depth cap. Mirroring it by sign keeps the rendered offset an odd function of
-        // position, so it is continuous (and smooth) through the front card at position 0:
-        // a card crossing the centre neither jumps nor changes speed abruptly, and the
-        // settle residual anchoring above keeps working on both sides.
-        final float stackedOffset = Math.signum(position) * direction * primarySize * spacing
-                * (1f - (float) Math.exp(-depth));
+        if (position <= 0f) {
+            // Front card and passed cards: no stack transform. A passed card keeps its
+            // flat page offset and slides away at full size on top of the deck, exactly
+            // like pushing the top card off a pile to reveal the one underneath. At
+            // position == -1 it has cleared the front slot entirely (its trailing edge
+            // is one pageSpacing short of the front card), so the revealed card shows
+            // in full even though the passed card is still drawn above it.
+            return new float[] {1f, 0f, 1f};
+        }
+
+        // Behind cards stack to the back side - left in LTR, mirrored in RTL - opposite
+        // their natural page side. The asymptotic curve exposes a thinner sliver for
+        // every successive card without a hard depth cap: the first card behind peeks
+        // out by ~17.7% of its width at the default spacing, deeper cards converge
+        // towards spacing * primarySize behind the front card. The rendered offset is
+        // continuous through position 0 (both branches render at 0 there), so a card
+        // swiped into the front slot neither jumps nor pops; the settle residual
+        // anchoring above keeps working because compute() still returns a translation
+        // relative to the offset it was given.
+        final float stackedOffset = -direction * primarySize * spacing
+                * (1f - (float) Math.exp(-position));
 
         // Keep the module's existing unbounded-depth scaling and fully opaque cards.
-        final float scale = Math.max(MIN_SCALE, 1f - scaleStep * depth * amount);
+        final float scale = Math.max(MIN_SCALE, 1f - scaleStep * position * amount);
         final float alpha = 1f;
         return new float[] {scale, (stackedOffset - offset) * amount, alpha};
     }

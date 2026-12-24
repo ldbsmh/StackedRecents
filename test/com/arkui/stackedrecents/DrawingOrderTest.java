@@ -32,37 +32,34 @@ public final class DrawingOrderTest {
         eq("ten tasks", TaskDrawingOrder.build(ten),
                 new int[] {9,8,7,6,5,4,3,2,1,0});
 
-        // Depth order for the symmetric stack: farthest first, front card last (on top),
-        // whichever side of it the other cards sit on.
-        eq("front card in the middle",
-                TaskDrawingOrder.build(new boolean[] {true, true, true, true, true},
-                        new float[] {2f, 1f, 0f, 1f, 2f}),
-                new int[] {4, 0, 3, 1, 2});
-        eq("front card first, depth grows with index (old resting order)",
-                TaskDrawingOrder.build(new boolean[] {true, true, true, true},
-                        new float[] {0f, 1f, 2f, 3f}),
-                new int[] {3, 2, 1, 0});
-        eq("front card last, depth shrinks with index",
-                TaskDrawingOrder.build(new boolean[] {true, true, true, true},
-                        new float[] {3f, 2f, 1f, 0f}),
-                new int[] {0, 1, 2, 3});
-        eq("depth order keeps non-task slots",
-                TaskDrawingOrder.build(new boolean[] {false, true, false, true, true},
-                        new float[] {0f, 0f, 0f, 1f, 2f}),
-                new int[] {0, 4, 2, 3, 1});
-        // Swipe midpoint: equal depths keep the previous fixed order; once the incoming
-        // card is nearer the front it is drawn on top.
-        eq("swipe midpoint tie keeps old order",
-                TaskDrawingOrder.build(new boolean[] {true, true}, new float[] {0.5f, 0.5f}),
-                new int[] {1, 0});
-        eq("incoming card nearer draws on top",
-                TaskDrawingOrder.build(new boolean[] {true, true}, new float[] {0.6f, 0.4f}),
-                new int[] {0, 1});
+        // Monotonic deck order: every later (newer, lower-index) card is drawn after -
+        // on top of - the one before it, regardless of scroll position. There is no
+        // depth input and no midpoint flip to test: the same mask always yields the
+        // same order, at rest and mid-swipe alike.
+        int[] order = TaskDrawingOrder.build(ten);
+        for (int i = 0; i + 1 < ten.length; i++) {
+            checks++;
+            int posNewer = -1;
+            int posOlder = -1;
+            for (int slot = 0; slot < order.length; slot++) {
+                if (order[slot] == i) posNewer = slot;
+                if (order[slot] == i + 1) posOlder = slot;
+            }
+            if (!(posNewer > posOlder)) {
+                failures++;
+                System.out.println("FAIL card " + i + " not above card " + (i + 1));
+            }
+        }
+        // Non-task chrome interleaved with tasks keeps its slot while task order stays
+        // monotonic around it.
+        eq("monotonic with chrome slots", TaskDrawingOrder.build(
+                new boolean[] {true, false, true, true, false, true}),
+                new int[] {5, 1, 3, 2, 4, 0});
         checks++;
         try {
-            TaskDrawingOrder.build(new boolean[] {true, true}, new float[] {1f});
+            TaskDrawingOrder.build(null);
             failures++;
-            System.out.println("FAIL mismatched depth length accepted");
+            System.out.println("FAIL null mask accepted");
         } catch (IllegalArgumentException expected) {
             // expected
         }
