@@ -139,6 +139,51 @@ public final class StackPose {
     }
 
     /*
+     * Live-tile synchronisation for the running task.
+     *
+     * The first card when entering overview from an app is not a snapshot: it is the
+     * app's live surface, positioned by TaskViewSimulator's matrix (task rect +
+     * taskPrimary/SecondaryTranslation, then carouselScale about a fixed pivot, then
+     * scroll, then recentsViewScale about the same pivot). That matrix is built from
+     * simulator fields the Launcher copies specific native translations into; the pose
+     * this module composes onto the TaskView (scale about the card centre + primary
+     * translation) never reaches it. The card outline therefore moves/scales with the
+     * pose while the live content stays at the native rect - the few-px content vs
+     * outline misalignment seen only on the running card. (PR #9's snapshot-radius sync
+     * cannot help: there is no snapshot on this path.)
+     *
+     * To make the surface undergo the same pose transform as the view, fold the pose
+     * into the simulator fields for the duration of one apply():
+     *   carouselScale' = carouselScale * poseScale
+     *   taskPrimaryTranslation   += deltaPrimary
+     *   taskSecondaryTranslation += deltaSecondary
+     *   targetAlpha *= poseAlpha
+     * Scaling about the simulator pivot instead of the card centre shifts the surface
+     * by (1 - poseScale) * (centre - pivot) relative to the view; the deltas cancel
+     * that and add the pose translation. The deltas are added before the carousel and
+     * recents scales in the matrix chain, so they are divided by the composed scale
+     * they will be multiplied by. With that, surface transform = pose ∘ native.
+     */
+
+    /**
+     * @return {newCarouselScale, deltaPrimary, deltaSecondary, alphaFactor}; identity
+     *         deltas when any scale in the chain is degenerate (surface collapsed).
+     */
+    public static float[] liveTileSync(float poseScale, float poseTranslation, float poseAlpha,
+            float centrePrimary, float centreSecondary,
+            float pivotPrimary, float pivotSecondary,
+            float carouselScale, float recentsScale) {
+        float composed = poseScale * carouselScale * recentsScale;
+        if (composed == 0f || Float.isNaN(composed)) {
+            return new float[] {carouselScale, 0f, 0f, 1f};
+        }
+        float deltaPrimary = (poseTranslation
+                + (1f - poseScale) * (centrePrimary - pivotPrimary)) / composed;
+        float deltaSecondary = (1f - poseScale) * (centreSecondary - pivotSecondary) / composed;
+        return new float[] {carouselScale * poseScale, deltaPrimary, deltaSecondary, poseAlpha};
+    }
+
+    /*
      * Alpha composition state: {nativeAlpha, poseAlpha, resultAlpha, nativeKnown}.
      *
      * The pose alpha cannot just be multiplied in from the MultiValueAlpha.apply() hook:
