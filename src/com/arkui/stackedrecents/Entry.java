@@ -5,6 +5,7 @@
 package com.arkui.stackedrecents;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public final class Entry implements IXposedHookLoadPackage {
@@ -50,6 +51,11 @@ public final class Entry implements IXposedHookLoadPackage {
             synchronized (Entry.class) {
                 installState = INSTALL_FAILED;
             }
+            // INSTALL_FAILED is terminal (no retry, partial hooks possible), so leave a trace:
+            // without this the module silently does nothing and there is no clue why.
+            XposedBridge.log(TAG + "install failed, state="
+                    + installStateName(INSTALL_FAILED));
+            XposedBridge.log(t);
         }
     }
 

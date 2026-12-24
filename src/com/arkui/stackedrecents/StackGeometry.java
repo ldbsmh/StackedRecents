@@ -121,13 +121,9 @@ public final class StackGeometry {
 
         // Launch alignment is an enhancement, not a prerequisite for the stack itself. A
         // framework/Launcher signature change here must not disable the core recents hooks.
-        HookTransactions.Transaction launchTransaction = HookTransactions.begin("LAUNCH_ALIGN");
-        try {
-            LaunchAlign.install(cl);
-            launchTransaction.commit();
-        } catch (Throwable t) {
-            launchTransaction.rollback();
-        }
+        installOptional("LAUNCH_ALIGN", new HookInstaller() {
+            public void install() throws Throwable { LaunchAlign.install(cl); }
+        });
         Throwable firstCoreFailure = null;
         firstCoreFailure = installHookGroup("RECENTS_VIEW", firstCoreFailure,
                 new HookInstaller() { public void install() throws Throwable { hookRecentsView(); } });
@@ -142,40 +138,47 @@ public final class StackGeometry {
         firstCoreFailure = installHookGroup("HAPTIC", firstCoreFailure,
                 new HookInstaller() { public void install() throws Throwable { hookHapticFeedback(); } });
         // Optional: hide the "Clear all" button in recents (launcher_stack_hide_clear_all).
-        try {
-            ClearAllHider.install(cl);
-        } catch (Throwable ignored) {
-        }
+        // Every optional group gets its own transaction: HookTransactions refuses to register
+        // outside one, and a group that fails part-way must roll back instead of leaving
+        // orphan hooks behind.
+        installOptional("CLEAR_ALL_HIDER", new HookInstaller() {
+            public void install() throws Throwable { ClearAllHider.install(cl); }
+        });
         // Capture the Launcher application context for runtime prefs (Settings.System reads).
-        try {
-            HookTransactions.findAndHookMethod(android.app.Application.class, "attach",
-                    android.content.Context.class, new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam p) {
-                            try {
-                                Object self = p.thisObject;
-                                if (self instanceof android.app.Application)
-                                    HookContext.attach((android.app.Application) self);
-                            } catch (Throwable ignored) {
+        installOptional("APP_CONTEXT", new HookInstaller() {
+            public void install() throws Throwable {
+                HookTransactions.findAndHookMethod(android.app.Application.class, "attach",
+                        android.content.Context.class, new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam p) {
+                                try {
+                                    Object self = p.thisObject;
+                                    if (self instanceof android.app.Application)
+                                        HookContext.attach((android.app.Application) self);
+                                } catch (Throwable ignored) {
+                                }
                             }
-                        }
-                    });
-        } catch (Throwable ignored) {
-        }
+                        });
+            }
+        });
 
         // Optional tweaks ported from PixelLauncherEnhanced (hide screenshot button / disable
         // selection). They are best-effort: a failure here must not disable the stack.
+        // RecentsExtras opens a separate transaction per tweak internally, so it must be
+        // called outside any transaction (transactions do not nest) - unlike the groups
+        // above, do not wrap this call in installOptional().
         try {
             RecentsExtras.install(cl);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            XposedBridge.log("[StackedRecents] RECENTS_EXTRAS install failed, tweaks skipped");
+            XposedBridge.log(t);
         }
 
         // Optional: overview card size / downward shift (launcher_stack_overview_card_scale,
         // launcher_stack_overview_card_shift). Independent of the stack switch; a failure here
         // must not disable the stack.
-        try {
-            OverviewCardHook.install(cl);
-        } catch (Throwable ignored) {
-        }
+        installOptional("OVERVIEW_CARD", new HookInstaller() {
+            public void install() throws Throwable { OverviewCardHook.install(cl); }
+        });
 
         if (firstCoreFailure != null) {
             HookTransactions.unhookAllCommitted();
@@ -184,6 +187,22 @@ public final class StackGeometry {
     }
 
     private interface HookInstaller { void install() throws Throwable; }
+
+    /**
+     * Install an optional hook group in its own transaction. A failure rolls the group back,
+     * is logged, and never affects the core stack or the other optional groups.
+     */
+    private static void installOptional(String name, HookInstaller installer) {
+        HookTransactions.Transaction transaction = HookTransactions.begin(name);
+        try {
+            installer.install();
+            transaction.commit();
+        } catch (Throwable t) {
+            transaction.rollback();
+            XposedBridge.log("[StackedRecents] " + name + " install failed, group skipped");
+            XposedBridge.log(t);
+        }
+    }
 
     /** Try every independent hook group so one missing optional signature is diagnosable. */
     private static Throwable installHookGroup(String name, Throwable firstFailure,
@@ -571,6 +590,10 @@ public final class StackGeometry {
         if (!(recents instanceof ViewGroup)) return;
         ViewGroup group = (ViewGroup) recents;
 
+        // Until the pose loop has run, a failure means the cards may still carry poses from
+        // an earlier frame; the catch below clears them instead of leaving stale stack
+        // transforms on screen (fail closed).
+        boolean posesRefreshed = false;
         try {
             readPrefs(recents.getContext(), false);
             // Rebuild once in the update/layout path. getChildDrawingOrder() then performs only
@@ -584,6 +607,17 @@ public final class StackGeometry {
             }
 
             final StackOrientation orientation = orientationFor(recents);
+            if (orientation == null) {
+                // Unknown/absent orientation handler (e.g. renamed in a new Launcher build):
+                // fail closed. Clear every pose back to the native layout instead of
+                // dereferencing null in primaryScroll() and leaving the old stack transforms
+                // stuck on the cards forever.
+                if (clearAllPoses(group)) {
+                    logThrottled("[StackedRecents] unknown orientation handler; "
+                            + "cleared stack poses");
+                }
+                return;
+            }
             final int scroll = primaryScroll(recents, orientation);
 
             // The task list changed (a card was dismissed): open/refresh the reflow window so the
@@ -619,12 +653,28 @@ public final class StackGeometry {
                 if (ids != null) {
                     for (int id : ids) live.add(id);
                 }
-                int poseResult = applyPose(child, i, scroll, amount, flinging, orientation);
+                int poseResult = 0;
+                try {
+                    poseResult = applyPose(child, i, scroll, amount, flinging, orientation);
+                } catch (Throwable t) {
+                    // Isolate the failure to this card: log it, drop its pose back to the
+                    // native layout, and keep processing the remaining cards instead of
+                    // aborting the frame with half the stack stale.
+                    logThrottled("[StackedRecents] applyPose failed for one card; "
+                            + "pose cleared", t);
+                    try {
+                        if (clearPose(child)) changed = true;
+                    } catch (Throwable t2) {
+                        logThrottled("[StackedRecents] clearPose failed after applyPose "
+                                + "failure", t2);
+                    }
+                }
                 if ((poseResult & POSE_CHANGED) != 0) changed = true;
                 if ((poseResult & POSE_DIRECTION_MISS) != 0) directionMiss = true;
                 CardSettle cardSettle = SETTLE.get(child);
                 if (cardSettle != null && cardSettle.isSettling()) needsSettleFrame = true;
             }
+            posesRefreshed = true;
             /*
              * Direction-miss accounting, once per update() frame for this RecentsView (not once
              * per card). applyPose() has already cleared the stale poses; with more than one
@@ -651,8 +701,53 @@ public final class StackGeometry {
             if (changed || inReflow(recents)) group.invalidate();
             if (needsSettleFrame) scheduleSettleFrame(recents);
             else cancelSettleFrame(recents);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            // A pre-loop step (readPrefs, isEligible, amount, ...) failed: the poses on the
+            // cards are from an earlier frame and may no longer match reality. Clear them
+            // rather than silently keeping a stale stack. Once the loop has run the poses
+            // are fresh, so a late failure (invalidate/scheduling) leaves them alone.
+            logThrottled("[StackedRecents] update failed", t);
+            if (!posesRefreshed) clearAllPoses(group);
         }
+    }
+
+    /** Clear every TaskView pose in the group; returns true if any card actually changed. */
+    private static boolean clearAllPoses(ViewGroup group) {
+        boolean changed = false;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (!isTaskView(child)) continue;
+            try {
+                if (clearPose(child)) changed = true;
+            } catch (Throwable t) {
+                logThrottled("[StackedRecents] clearPose failed while clearing all poses", t);
+            }
+        }
+        // clearPose() unpublishes per card, but a card whose task ids cannot be read would
+        // keep its launch-alignment entry; drop them all.
+        try {
+            LaunchAlign.retainAll(java.util.Collections.<Integer>emptySet());
+        } catch (Throwable t) {
+            logThrottled("[StackedRecents] LaunchAlign.retainAll failed", t);
+        }
+        if (changed) group.invalidate();
+        return changed;
+    }
+
+    /** Last update-failure log time; failures repeat every frame, so log at most this often. */
+    private static long sLastFailureLogAt;
+    private static final long FAILURE_LOG_INTERVAL_MS = 30000L;
+
+    private static void logThrottled(String message) {
+        logThrottled(message, null);
+    }
+
+    private static void logThrottled(String message, Throwable t) {
+        long now = SystemClock.uptimeMillis();
+        if (sLastFailureLogAt != 0 && now - sLastFailureLogAt < FAILURE_LOG_INTERVAL_MS) return;
+        sLastFailureLogAt = now;
+        XposedBridge.log(message);
+        if (t != null) XposedBridge.log(t);
     }
 
     /** Open (or extend) the reflow window for a RecentsView. */
@@ -910,12 +1005,22 @@ public final class StackGeometry {
         if (settle != null) settle.reset();
         unpublishFromLaunch(task);
         if (POSE.remove(task) == null) return false;
-        XposedHelpers.callMethod(task, "applyScale");
-        // POSE is already removed, so both methods restore only their native values. This also
-        // prevents stale translation when a TaskView is reused after a rotation.
-        XposedHelpers.callMethod(task, "applyTranslationX");
-        XposedHelpers.callMethod(task, "applyTranslationY");
+        // POSE is already removed, so these restore only native values. This also prevents
+        // stale translation when a TaskView is reused after a rotation. Each restore is
+        // attempted even if another throws: POSE is gone either way, so a later clearPose()
+        // would return false above and never retry a skipped restore.
+        applyNative(task, "applyScale");
+        applyNative(task, "applyTranslationX");
+        applyNative(task, "applyTranslationY");
         return true;
+    }
+
+    private static void applyNative(View task, String method) {
+        try {
+            XposedHelpers.callMethod(task, method);
+        } catch (Throwable t) {
+            logThrottled("[StackedRecents] " + method + " failed while clearing pose", t);
+        }
     }
 
     /** Hand the card's pose to the launch simulator, keyed by every task id it holds. */
