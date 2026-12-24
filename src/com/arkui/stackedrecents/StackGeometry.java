@@ -17,7 +17,9 @@
  *   Alpha.Stack channel in MultiValueAlpha       after MultiValueAlpha.apply(): alpha *= pose.alpha
  *   getChildDrawingOrder() override              ViewGroup.getChildDrawingOrder() hook
  *
- * Difference from upstream: the 3-card depth limit is removed, so all tasks stack.
+ * Differences from upstream: the 3-card depth limit is removed, so all tasks stack, and the
+ * stack is symmetric - cards on both sides of the front card compress towards it (iOS-style),
+ * with drawing order by depth so the front card stays on top.
  */
 package com.arkui.stackedrecents;
 
@@ -73,7 +75,6 @@ public final class StackGeometry {
     private static final Map<View, Runnable> SETTLE_FRAMES = new WeakHashMap<>();
     /** Drawing map rebuilt from update/layout, not allocated for every drawing slot. */
     private static final Map<ViewGroup, int[]> DRAW_ORDER_CACHE = new WeakHashMap<>();
-    private static final Map<ViewGroup, Long> DRAW_ORDER_CHILD_SIGNATURES = new WeakHashMap<>();
 
     private static float sSpacing = 0.28f;
     private static float sScaleStep = 0.025f;
@@ -89,7 +90,6 @@ public final class StackGeometry {
     private static Method mGetPagedOrientationHandler;
     private static Method mShowAsGrid;
     private static Method mIsSplitSelectionActive;
-    private static Method mGetNextPage;
     private static Field fFullscreenProgress;
     private static Field fGridProgress;
     private static Field fTaskModalness;
@@ -112,7 +112,6 @@ public final class StackGeometry {
         mGetPagedOrientationHandler = sRecentsViewClass.getMethod("getPagedOrientationHandler");
         mShowAsGrid = sRecentsViewClass.getMethod("showAsGrid");
         mIsSplitSelectionActive = sRecentsViewClass.getMethod("isSplitSelectionActive");
-        mGetNextPage = sRecentsViewClass.getMethod("getNextPage");
 
         fFullscreenProgress = XposedHelpers.findField(sRecentsViewClass, "mFullscreenProgress");
         fGridProgress = XposedHelpers.findField(sRecentsViewClass, "mGridProgress");
@@ -378,9 +377,10 @@ public final class StackGeometry {
                             View rv = (View) p.thisObject;
                             View task = (View) p.args[0];
                             if (task.getParent() != rv) return;
-                            // Everything at or after the centre card participates in the stack.
-                            int distance = ((ViewGroup) rv).indexOfChild(task) - nextPage(rv);
-                            p.setResult(distance >= -1);
+                            // The stack is symmetric: cards on both sides of the centre
+                            // peek out from behind it, so every task in the list needs its
+                            // thumbnail, not just the centre and the "behind" side.
+                            p.setResult(true);
                         } catch (Throwable ignored) {
                             // Fall through to the original implementation.
                         }
@@ -388,14 +388,6 @@ public final class StackGeometry {
                 });
     }
 
-    private static int nextPage(View recents) {
-        try {
-            Object v = mGetNextPage.invoke(recents);
-            return v instanceof Integer ? (Integer) v : -1;
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
     // -------------------------------------------------- swipe haptic feedback
 
@@ -456,11 +448,12 @@ public final class StackGeometry {
     // ------------------------------------------------ deterministic drawing order
 
     /**
-     * Keep non-TaskView children in their original drawing slots, but draw TaskViews in
-     * increasing child-index order. In Launcher RecentsView, increasing page-child index is the
-     * page sequence used by nextPage()/isTaskViewVisible(); therefore a later page is submitted
-     * later and is painted above an earlier page. Do not reverse the whole ViewGroup: that also
-     * reverses controls/placeholders and makes the result dependent on insertion timing.
+     * Keep non-TaskView children in their original drawing slots, but draw TaskViews
+     * farthest-from-front first, so the front card is painted on top and the symmetric stack
+     * peeks out from behind it on both sides. The order is rebuilt from the scroll position
+     * in update(); this hook only does an array lookup per drawing slot. Do not reorder the
+     * whole ViewGroup: that also moves controls/placeholders and makes the result dependent
+     * on insertion timing.
      */
     private static void hookDrawingOrder() throws Throwable {
         HookTransactions.hookAllMethods(ViewGroup.class, "getChildDrawingOrder",
@@ -491,39 +484,40 @@ public final class StackGeometry {
 
     /**
      * Mapping is indexed by drawing position and contains the actual child index to draw.
-     * Task slots are replaced by TaskView child indexes in ascending order. Non-task slots stay
-     * untouched, so buttons and placeholders are not accidentally promoted/demoted as cards.
-     */
-    /**
-     * Draw order that reverses the TaskViews while leaving every other child in place.
-     *
-     * The task slots are collected in child order and then filled back to front, so the last
-     * TaskView is drawn first and the first TaskView is drawn last - i.e. the newer card covers
-     * the older one, which is what the ArkUI tree gets from `childCount - drawingPosition - 1`.
-     * ClearAllButton / AddDesktopButton keep their own slot so reversing the stack cannot move
+     * Task slots are filled farthest-from-front first (see TaskDrawingOrder); non-task slots
+     * stay untouched, so buttons and placeholders are not accidentally promoted/demoted as
+     * cards. ClearAllButton / AddDesktopButton keep their own slot so stacking cannot move
      * Launcher chrome underneath or on top of the cards.
      */
-    private static void refreshDrawingOrderCache(ViewGroup parent) {
-        int count = parent.getChildCount();
-        long signature = 0xcbf29ce484222325L;
-        for (int i = 0; i < count; i++) {
-            signature ^= System.identityHashCode(parent.getChildAt(i));
-            signature *= 0x100000001b3L;
-        }
-        Long previous = DRAW_ORDER_CHILD_SIGNATURES.get(parent);
-        if (previous != null && previous.longValue() == signature
-                && DRAW_ORDER_CACHE.containsKey(parent)) return;
-        int[] order = buildTaskDrawingOrder(parent, count);
-        DRAW_ORDER_CACHE.put(parent, order);
-        DRAW_ORDER_CHILD_SIGNATURES.put(parent, signature);
-    }
-
     private static int[] buildTaskDrawingOrder(ViewGroup parent, int childCount) {
         boolean[] taskMask = new boolean[childCount];
         for (int i = 0; i < childCount; i++) {
             taskMask[i] = isTaskView(parent.getChildAt(i));
         }
         return TaskDrawingOrder.build(taskMask);
+    }
+
+    /**
+     * Depth-ordered mapping for the current scroll position. Depth is the card's laid-out
+     * distance from the front position on the primary axis, the same offset StackPose
+     * compresses, so occlusion always agrees with the rendered stack on both sides. A card
+     * that has not been laid out has no meaningful start; park it at the back instead of
+     * letting its 0 start promote it over the front card for a frame.
+     */
+    private static int[] buildTaskDrawingOrder(ViewGroup parent, StackOrientation orientation,
+            int scroll) {
+        int childCount = parent.getChildCount();
+        boolean[] taskMask = new boolean[childCount];
+        float[] depth = new float[childCount];
+        for (int i = 0; i < childCount; i++) {
+            View child = parent.getChildAt(i);
+            taskMask[i] = isTaskView(child);
+            if (!taskMask[i]) continue;
+            depth[i] = isLaidOutOnAxis(child, orientation)
+                    ? Math.abs(orientation.primaryStart(child.getLeft(), child.getTop()) - scroll)
+                    : Float.MAX_VALUE;
+        }
+        return TaskDrawingOrder.build(taskMask, depth);
     }
 
 
@@ -589,9 +583,6 @@ public final class StackGeometry {
         boolean posesRefreshed = false;
         try {
             readPrefs(recents, false);
-            // Rebuild once in the update/layout path. getChildDrawingOrder() then performs only
-            // an array lookup for each drawing slot.
-            DRAW_ORDER_CACHE.put(group, buildTaskDrawingOrder(group, group.getChildCount()));
 
             boolean active = sEnabled && isEligible(recents);
             // Dock is only visible while this module's stacked overview is active. It is hosted
@@ -608,6 +599,7 @@ public final class StackGeometry {
                 // fail closed. Clear every pose back to the native layout instead of
                 // dereferencing null in primaryScroll() and leaving the old stack transforms
                 // stuck on the cards forever.
+                DRAW_ORDER_CACHE.remove(group);
                 if (clearAllPoses(group)) {
                     logThrottled("[StackedRecents] unknown orientation handler; "
                             + "cleared stack poses");
@@ -632,6 +624,13 @@ public final class StackGeometry {
             if (!scrollPlausible(group, orientation, scroll) && !inReflow(recents)) {
                 return;
             }
+
+            // Rebuild the depth drawing order once per update frame from the same scroll
+            // position the poses use. getChildDrawingOrder() then performs only an array
+            // lookup for each drawing slot. Rebuilding here (not in the draw hook) keeps the
+            // order in step with the poses even when a swipe crosses the midpoint between
+            // two cards and the incoming card becomes the front card.
+            DRAW_ORDER_CACHE.put(group, buildTaskDrawingOrder(group, orientation, scroll));
 
             final float amount = active ? amount(recents) : 0f;
             boolean changed = false;
@@ -793,10 +792,12 @@ public final class StackGeometry {
     }
 
     private static void cancelSettleFrame(View recents) {
-        if (recents instanceof ViewGroup) {
-            DRAW_ORDER_CACHE.remove((ViewGroup) recents);
-            DRAW_ORDER_CHILD_SIGNATURES.remove((ViewGroup) recents);
-        }
+        // Deliberately keep DRAW_ORDER_CACHE: it holds the depth order for the scroll
+        // position update() just computed, and the draw that follows this frame must use
+        // it. Clearing it here would make getChildDrawingOrder() fall back to the fixed
+        // reverse-index order, which puts the card on the passed side back on top of the
+        // front card. update() rebuilds the cache every frame, so it cannot go stale
+        // while the stack is active.
         Runnable frame = SETTLE_FRAMES.remove(recents);
         if (frame != null) recents.removeCallbacks(frame);
     }

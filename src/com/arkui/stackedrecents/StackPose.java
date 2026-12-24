@@ -4,10 +4,14 @@
  *
  * Pure geometry. No Android, no Xposed, so it can be tested on a plain JVM.
  *
- * Derived from RecentsView.updateStackedTaskTransform() in the ArkUI Launcher3 tree. The only
- * deliberate change: the original stopped at three cards behind (Math.min(3f, behind) plus an
- * alpha fade that reached 0 at behind == 3). Both limits are removed here, so every task in the
- * list participates in the stack and stays fully opaque.
+ * Derived from RecentsView.updateStackedTaskTransform() in the ArkUI Launcher3 tree. Deliberate
+ * changes: the original stopped at three cards behind (Math.min(3f, behind) plus an alpha fade
+ * that reached 0 at behind == 3); both limits are removed here, so every task in the list
+ * participates in the stack and stays fully opaque. The stack is also symmetric: ArkUI only
+ * compressed the cards behind the front card and left the cards on the other side at their
+ * flat page offsets, so swiping back towards them showed separated cards with gaps. Here both
+ * sides compress towards the front card with the same curve (iOS-style deck), which requires
+ * the caller to draw nearer cards above farther ones on both sides (see TaskDrawingOrder).
  */
 package com.arkui.stackedrecents;
 
@@ -56,15 +60,21 @@ public final class StackPose {
 
         final float stride = Math.max(1f, primarySize + pageSpacing);
         final float position = direction * offset / stride;
-        final float behind = Math.max(0f, position);
+        // Depth is unsigned: both sides of the front card stack. position > 0 is the side
+        // ArkUI compressed ("behind"); position < 0 is the side it left flat, which is the
+        // side revealed when swiping back, and the one that used to show separated cards.
+        final float depth = Math.abs(position);
 
-        // Only cards behind the current page compress. The asymptotic curve exposes a thinner
-        // sliver for every successive card without a hard depth cap.
-        final float stackedOffset = position < 0f ? offset
-                : direction * primarySize * spacing * (1f - (float) Math.exp(-behind));
+        // The asymptotic curve exposes a thinner sliver for every successive card without a
+        // hard depth cap. Mirroring it by sign keeps the rendered offset an odd function of
+        // position, so it is continuous (and smooth) through the front card at position 0:
+        // a card crossing the centre neither jumps nor changes speed abruptly, and the
+        // settle residual anchoring above keeps working on both sides.
+        final float stackedOffset = Math.signum(position) * direction * primarySize * spacing
+                * (1f - (float) Math.exp(-depth));
 
         // Keep the module's existing unbounded-depth scaling and fully opaque cards.
-        final float scale = Math.max(MIN_SCALE, 1f - scaleStep * behind * amount);
+        final float scale = Math.max(MIN_SCALE, 1f - scaleStep * depth * amount);
         final float alpha = 1f;
         return new float[] {scale, (stackedOffset - offset) * amount, alpha};
     }
