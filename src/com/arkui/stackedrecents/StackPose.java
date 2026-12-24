@@ -11,8 +11,13 @@
  * cards pushed over: each later (newer) card lies on top of the one before it, for the whole
  * swipe - the z-order never flips at the midpoint (see TaskDrawingOrder). Cards behind the
  * front card are therefore offset to the back side (left in LTR, mirrored in RTL), each
- * successive one peeking out a thinner sliver from behind the card covering it, while cards
- * already passed keep their flat page offset and slide away on top of the deck.
+ * successive one peeking out a thinner sliver from behind the card covering it.
+ *
+ * The passed side follows the geometry idea of AOSPStackingRecent
+ * (github.com/C70246247/AOSPStackingRecent, no licence file - idea only, no code copied):
+ * cards on the incoming side are pulled in towards the front card so they overlap it
+ * instead of sitting a full page away separated, and scaled up very slightly for depth.
+ * Leaving that side flat was what made the deck look split in two on device.
  */
 package com.arkui.stackedrecents;
 
@@ -67,13 +72,25 @@ public final class StackPose {
         final float position = direction * offset / stride;
 
         if (position <= 0f) {
-            // Front card and passed cards: no stack transform. A passed card keeps its
-            // flat page offset and slides away at full size on top of the deck, exactly
-            // like pushing the top card off a pile to reveal the one underneath. At
-            // position == -1 it has cleared the front slot entirely (its trailing edge
-            // is one pageSpacing short of the front card), so the revealed card shows
-            // in full even though the passed card is still drawn above it.
-            return new float[] {1f, 0f, 1f};
+            // Front card (position == 0) is the identity. Passed cards (newer tasks, on
+            // the incoming side) are pulled in towards the front card, AOSPStackingRecent
+            // style, so the next card overlaps the front card's edge instead of sitting
+            // a full page away with a gap - that separation is what read as "not
+            // stacked" on device. The pull saturates smoothly with depth
+            // (depth / (depth + 0.35)): at one page out it is ~74% of its maximum,
+            // ~21% of card width at the default spacing, so the incoming card covers
+            // roughly a fifth of the front card; deeper cards pull only slightly more,
+            // keeping their relative order and spacing. The pull's slope is bounded
+            // (max pull / 0.35 per page < stride at any sane spacing), so the rendered
+            // position stays monotonic through the front slot with no jump at 0, and a
+            // card swiped away still clears the deck, just from the overlapped start.
+            // A very slight scale-up (capped by the same saturation) gives the
+            // incoming side its depth cue; alpha stays opaque like the rest of the deck.
+            final float depth = -position;
+            final float saturation = depth / (depth + 0.35f);
+            final float pull = primarySize * spacing * 0.75f * saturation;
+            final float scale = 1f + scaleStep * 1.6f * saturation * amount;
+            return new float[] {scale, direction * pull * amount, 1f};
         }
 
         // Behind cards stack to the back side - left in LTR, mirrored in RTL - opposite
