@@ -26,7 +26,11 @@ import android.view.ViewTreeObserver;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -50,20 +54,74 @@ final class RecentsExtras {
     private static WeakReference<View> sHiddenScreenshot = new WeakReference<>(null);
     private static WeakReference<View> sHiddenSelect = new WeakReference<>(null);
 
-    /** Overlay classes already hooked, to avoid stacking duplicate hooks. */
+    /**
+     * Overlay classes already hooked, to avoid stacking duplicate hooks. A class is added
+     * only after at least one of its initOverlay methods was hooked successfully; if every
+     * attempt failed the class stays unmarked so the next constructed instance retries.
+     * Also the lock guarding sOverlayHooks.
+     */
     private static final Set<Class<?>> sHookedOverlayClasses = new HashSet<>();
+
+    /**
+     * Unhook handles for the runtime-registered initOverlay hooks, per overlay class.
+     * These are registered from a constructor callback, where no install transaction
+     * exists, so they cannot join HookTransactions; this registry owns them instead and
+     * releaseOverlayHooks() (called from HookTransactions.unhookAllCommitted()) removes
+     * them and clears the markers above.
+     */
+    private static final Map<Class<?>, List<XC_MethodHook.Unhook>> sOverlayHooks = new HashMap<>();
+
+    /** Log an initOverlay hook failure once, not on every overlay construction. */
+    private static boolean sOverlayHookFailureLogged;
 
     private RecentsExtras() {}
 
     // ------------------------------------------------------------------ setup
 
     /**
-     * Installs the two optional tweaks. Never throws: each is its own transaction; a failure in
-     * one is logged and skipped.
+     * Installs the two optional tweaks. Never throws: each opens its own transaction, so a
+     * failure in one rolls back only that tweak, is logged, and leaves the other (and the
+     * core stack) untouched.
+     *
+     * Must be called outside any HookTransactions transaction (transactions do not nest);
+     * StackGeometry.install() calls it that way.
      */
     static void install(ClassLoader cl) {
-        hookDisableSelection(cl);
-        hookOverviewActions(cl);
+        installTweak("RECENTS_EXTRAS_DISABLE_SELECTION", cl, true);
+        installTweak("RECENTS_EXTRAS_OVERVIEW_ACTIONS", cl, false);
+    }
+
+    private static void installTweak(String name, ClassLoader cl, boolean disableSelection) {
+        HookTransactions.Transaction transaction = HookTransactions.begin(name);
+        try {
+            if (disableSelection) hookDisableSelection(cl);
+            else hookOverviewActions(cl);
+            transaction.commit();
+        } catch (Throwable t) {
+            transaction.rollback();
+            XposedBridge.log("[StackedRecents] " + name + " install failed, tweak skipped");
+            XposedBridge.log(t);
+        }
+    }
+
+    /**
+     * Remove every runtime-registered initOverlay hook and clear the hooked-class markers,
+     * so a later install starts from a clean slate. Called from
+     * HookTransactions.unhookAllCommitted() alongside the committed install hooks.
+     */
+    static void releaseOverlayHooks() {
+        synchronized (sHookedOverlayClasses) {
+            for (List<XC_MethodHook.Unhook> hooks : sOverlayHooks.values()) {
+                for (XC_MethodHook.Unhook hook : hooks) {
+                    try {
+                        hook.unhook();
+                    } catch (Throwable t) {
+                    }
+                }
+            }
+            sOverlayHooks.clear();
+            sHookedOverlayClasses.clear();
+        }
     }
 
     /** Read the two switches. Called on every update() (same cadence as stack prefs). */
@@ -93,31 +151,27 @@ final class RecentsExtras {
      * may vary between builds), so the hook discovers subclasses as they are constructed and
      * hooks their `initOverlay` once, the first time we see them.
      */
-    private static void hookDisableSelection(ClassLoader cl) {
-        final Class<?> taskOverlayClass;
-        try {
-            taskOverlayClass = XposedHelpers.findClass(
-                    "com.android.quickstep.TaskOverlayFactory$TaskOverlay", cl);
-        } catch (Throwable t) {
-            return;
-        }
+    private static void hookDisableSelection(ClassLoader cl) throws Throwable {
+        final Class<?> taskOverlayClass = XposedHelpers.findClass(
+                "com.android.quickstep.TaskOverlayFactory$TaskOverlay", cl);
 
-        try {
-            HookTransactions.findAndHookMethod(taskOverlayClass, "<init>", new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam p) {
-                    final Object self = p.thisObject;
-                    final Class<?> cls = self.getClass();
-                    if (cls == taskOverlayClass) return;
-                    synchronized (sHookedOverlayClasses) {
-                        if (!sHookedOverlayClasses.add(cls)) return;
-                    }
+        HookTransactions.findAndHookMethod(taskOverlayClass, "<init>", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                final Object self = p.thisObject;
+                final Class<?> cls = self.getClass();
+                if (cls == taskOverlayClass) return;
+                // Check, hook and mark under one lock: two instances constructed on
+                // different threads must not both register hooks for the same class.
+                synchronized (sHookedOverlayClasses) {
+                    if (sHookedOverlayClasses.contains(cls)) return;
+                    List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
                     for (Method m : cls.getDeclaredMethods()) {
                         if (!"initOverlay".equals(m.getName())) continue;
                         Class<?>[] params = m.getParameterTypes();
                         if (params.length == 0) continue;
                         if (params[params.length - 1] != boolean.class) continue;
                         try {
-                            XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            hooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
                                 @Override protected void beforeHookedMethod(MethodHookParam p2) {
                                     if (!sDisableSelection) return;
                                     // AOSP: TaskOverlay.initOverlay(..., boolean isAllowed).
@@ -126,14 +180,26 @@ final class RecentsExtras {
                                     // overlay/selection stays off, so we pass `false`.
                                     p2.args[p2.args.length - 1] = Boolean.FALSE;
                                 }
-                            });
+                            }));
                         } catch (Throwable t) {
+                            if (!sOverlayHookFailureLogged) {
+                                sOverlayHookFailureLogged = true;
+                                XposedBridge.log("[StackedRecents] initOverlay hook failed for "
+                                        + cls.getName());
+                                XposedBridge.log(t);
+                            }
                         }
                     }
+                    // Mark only on success. If every initOverlay attempt failed (or none
+                    // matched), leave the class unmarked so the next instance retries
+                    // instead of the tweak being silently dead for the process lifetime.
+                    if (!hooks.isEmpty()) {
+                        sHookedOverlayClasses.add(cls);
+                        sOverlayHooks.put(cls, hooks);
+                    }
                 }
-            });
-        } catch (Throwable t) {
-        }
+            }
+        });
     }
 
     // ----------------------------------------------------- 2. screenshot / select button hide
@@ -147,39 +213,28 @@ final class RecentsExtras {
      * visibility in `updateVisibilities`), hence the OnPreDrawListener that re-applies GONE
      * before every frame while the switch is on. Same approach as PLE.
      */
-    private static void hookOverviewActions(ClassLoader cl) {
-        final Class<?> actionsViewClass;
-        try {
-            actionsViewClass = XposedHelpers.findClass(
-                    "com.android.quickstep.views.OverviewActionsView", cl);
-        } catch (Throwable t) {
-            return;
-        }
+    private static void hookOverviewActions(ClassLoader cl) throws Throwable {
+        final Class<?> actionsViewClass = XposedHelpers.findClass(
+                "com.android.quickstep.views.OverviewActionsView", cl);
 
-        try {
-            HookTransactions.findAndHookMethod(actionsViewClass, "onFinishInflate",
-                    new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam p) {
-                            final View self = (View) p.thisObject;
-                            bindOverviewActions(self);
-                        }
-                    });
-        } catch (Throwable t) {
-        }
+        HookTransactions.findAndHookMethod(actionsViewClass, "onFinishInflate",
+                new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        final View self = (View) p.thisObject;
+                        bindOverviewActions(self);
+                    }
+                });
 
         // The actions view is reused across overview sessions; when it is attached again the
         // buttons may have been re-shown. Re-apply on every attach.
-        try {
-            HookTransactions.findAndHookMethod(actionsViewClass, "onAttachedToWindow",
-                    new XC_MethodHook() {
-                        @Override protected void afterHookedMethod(MethodHookParam p) {
-                            final View self = (View) p.thisObject;
-                            bindOverviewActions(self);
-                            applyVisibility();
-                        }
-                    });
-        } catch (Throwable t) {
-        }
+        HookTransactions.findAndHookMethod(actionsViewClass, "onAttachedToWindow",
+                new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        final View self = (View) p.thisObject;
+                        bindOverviewActions(self);
+                        applyVisibility();
+                    }
+                });
     }
 
     /** Find the action buttons in the just-inflated row and remember them for hide/restore. */

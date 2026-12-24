@@ -51,6 +51,13 @@ final class OverviewCardHook {
     /** Last values pushed into the launcher layout; a change asks the RecentsView to re-layout. */
     private static volatile float sAppliedScale = 1f;
     private static volatile int sAppliedShiftPx = 0;
+    /**
+     * Whether settings have been read at least once. Tracked independently of the applied
+     * values: a first read that returns the defaults (scale 1, shift 0) is still a read, so a
+     * later change away from the defaults must requestLayout instead of being mistaken for the
+     * first read.
+     */
+    private static volatile boolean sHasReadSettings;
 
     private OverviewCardHook() {}
 
@@ -143,15 +150,18 @@ final class OverviewCardHook {
             }
             sPercent = percent;
             sDp = dp;
+            boolean firstRead = !sHasReadSettings;
+            sHasReadSettings = true;
             float density = ctx.getResources().getDisplayMetrics().density;
             sScale = OverviewRect.scaleFactor(percent);
             sShiftPx = Math.round(OverviewRect.shiftDp(dp) * density);
             if (sScale != sAppliedScale || sShiftPx != sAppliedShiftPx) {
-                boolean firstRead = sAppliedScale == 1f && sAppliedShiftPx == 0;
                 sAppliedScale = sScale;
                 sAppliedShiftPx = sShiftPx;
                 // A value changed while the launcher is running: force the RecentsView to
-                // recompute its size/padding now instead of waiting for the next gesture.
+                // recompute its size/padding now instead of waiting for the next gesture. The
+                // first read needs no requestLayout: refresh() runs inside getTaskSize(), so
+                // the rect being computed already uses the new values.
                 if (!firstRead) recents.requestLayout();
             }
         } catch (Throwable t) {
