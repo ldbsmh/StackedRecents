@@ -25,7 +25,6 @@ package com.arkui.stackedrecents;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
-import android.graphics.PointF;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.MotionEvent;
@@ -58,8 +57,6 @@ public final class StackGeometry {
     private static final Map<View, float[]> POSE = new WeakHashMap<>();
     /** Pose last pushed into the view, so an unchanged frame skips the reflective re-apply. */
     private static final Map<View, float[]> APPLIED = new WeakHashMap<>();
-    /** Per-TaskView alpha composition state; see StackPose.newAlphaState(). */
-    private static final Map<View, float[]> ALPHA_STATE = new WeakHashMap<>();
     /** Per-card jump absorber; see CardSettle for why it is needed. */
     private static final Map<View, CardSettle> SETTLE = new WeakHashMap<>();
     /**
@@ -78,6 +75,21 @@ public final class StackGeometry {
     /** Drawing map rebuilt from update/layout, not allocated for every drawing slot. */
     private static final Map<ViewGroup, int[]> DRAW_ORDER_CACHE = new WeakHashMap<>();
     private static final Map<ViewGroup, Long> DRAW_ORDER_CHILD_SIGNATURES = new WeakHashMap<>();
+
+    /**
+     * Post-entry heal (see StackPose.healDecision): once per overview session, after
+     * the entry animation settles, run the same live-tile -> screenshot switch a
+     * system screenshot triggers, so the running card becomes an ordinary snapshot
+     * that follows the posed outline. HEALED is reset when the stack goes inactive
+     * (leaving overview) or a new entry starts, so the next entry heals again.
+     */
+    private static final Map<View, Runnable> HEAL_FRAMES = new WeakHashMap<>();
+    private static final Map<View, Boolean> HEALED = new WeakHashMap<>();
+    private static final Map<View, Integer> HEAL_ATTEMPTS = new WeakHashMap<>();
+    private static final long HEAL_DELAY_MS = 600L;
+    private static final long HEAL_RETRY_MS = 300L;
+    private static final int HEAL_MAX_ATTEMPTS = 10;
+    private static Method mIsRunningTask;
 
     private static float sSpacing = 0.28f;
     private static float sScaleStep = 0.025f;
@@ -98,29 +110,6 @@ public final class StackGeometry {
     private static Field fGridProgress;
     private static Field fTaskModalness;
     private static Field fIsRtl;
-    private static Method mIsRunningTask;
-    /**
-     * Pose of the running task, for live-tile synchronisation:
-     * {scale, primaryTranslation, alpha, centrePrimary, centreSecondary, axis}.
-     * The running card's content is the app's live surface, positioned by
-     * TaskViewSimulator's matrix, which never sees the pose composed onto the
-     * TaskView; hookLiveTile() folds this pose into the simulator for each apply().
-     */
-    private static volatile float[] sLivePose;
-    private static volatile View sLivePoseTask;
-    /**
-     * Post-entry heal (see StackPose.healDecision): once per overview session, after
-     * the entry animation settles, run the same live-tile -> screenshot switch a
-     * system screenshot triggers, so the running card becomes an ordinary snapshot
-     * that follows the posed outline. HEALED is reset when the stack goes inactive
-     * (leaving overview), so the next entry heals again.
-     */
-    private static final Map<View, Runnable> HEAL_FRAMES = new WeakHashMap<>();
-    private static final Map<View, Boolean> HEALED = new WeakHashMap<>();
-    private static final Map<View, Integer> HEAL_ATTEMPTS = new WeakHashMap<>();
-    private static final long HEAL_DELAY_MS = 600L;
-    private static final long HEAL_RETRY_MS = 300L;
-    private static final int HEAL_MAX_ATTEMPTS = 10;
 
     private StackGeometry() {}
 
@@ -164,12 +153,6 @@ public final class StackGeometry {
                 new HookInstaller() { public void install() throws Throwable { hookDrawingOrder(); } });
         firstCoreFailure = installHookGroup("HAPTIC", firstCoreFailure,
                 new HookInstaller() { public void install() throws Throwable { hookHapticFeedback(); } });
-        // Optional: keep the running task's live surface aligned with its posed outline.
-        // A Launcher without TaskViewSimulator.apply(TransformParams, SurfaceTransaction)
-        // simply keeps the pre-fix behaviour on that one card.
-        installOptional("LIVE_TILE_SYNC", new HookInstaller() {
-            public void install() throws Throwable { hookLiveTile(cl); }
-        });
         // Optional: hide the "Clear all" button in recents (launcher_stack_hide_clear_all).
         // Every optional group gets its own transaction: HookTransactions refuses to register
         // outside one, and a group that fails part-way must roll back instead of leaving
@@ -331,18 +314,15 @@ public final class StackGeometry {
                  * scale was 1.0. Detach the pose here instead.
                  */
                 if (pose != null && !isInRecents(v)) {
-                    clearLivePose(v);
                     POSE.remove(v);
                     APPLIED.remove(v);
                     SETTLE.remove(v);
-                    restoreNativeAlpha(v);
                     pose = null;
                 }
                 if (pose != null) {
                     // applyScale() assigns scaleX/Y absolutely, so compose exactly once.
                     v.setScaleX(nativeX * pose[0]);
                     v.setScaleY(nativeY * pose[0]);
-                    if (pose[0] != 1f) syncSnapshotRadius(v);
                 }
             }
         });
@@ -381,340 +361,8 @@ public final class StackGeometry {
     // ------------------------------------------------------- alpha composition
 
     /**
-     * TaskView.applyScale() ends in updateSnapshotRadius(), which derives the snapshot
-     * corner radius from getScaleX() - at that point still the native scale, because the
-     * pose factor is multiplied in afterwards by the applyScale hook. The snapshot then
-     * draws its rounded corners with a radius that is off by the pose factor (a few px
-     * at the corners for the pull-in grow / stack shrink), while the card outline keeps
-     * whatever radius was cached when it was last invalidated: content and outline
-     * disagree by a few px until an unrelated state change (e.g. taking a screenshot,
-     * which re-runs setFullscreenProgress with the composed scale on the view) happens
-     * to recompute both. Re-run the radius update after composing the pose scale so it
-     * reads the composed scale, and invalidate the outline so it picks the same radius.
-     */
-    private static boolean sSnapshotRadiusSyncFailed;
-
-    private static void syncSnapshotRadius(View task) {
-        if (sSnapshotRadiusSyncFailed) return;
-        try {
-            XposedHelpers.callMethod(task, "updateSnapshotRadius");
-            task.invalidateOutline();
-        } catch (Throwable t) {
-            // Launcher variant without this method: the radius stays native-derived,
-            // which is the pre-fix behaviour; do not retry (and re-throw) every frame.
-            sSnapshotRadiusSyncFailed = true;
-            logThrottled("[StackedRecents] updateSnapshotRadius unavailable; "
-                    + "snapshot radius sync skipped", t);
-        }
-    }
-
-    // ------------------------------------------------- live tile synchronisation
-
-    /**
-     * The running task's card content is the app's live surface, not a snapshot. Its
-     * matrix is built by TaskViewSimulator.apply() from simulator fields (task rect,
-     * taskPrimary/SecondaryTranslation, carouselScale about a fixed pivot, scroll,
-     * recentsViewScale); the Launcher copies specific native translations into those
-     * fields (grid/modal/dismiss), but the pose composed onto the TaskView - scale
-     * about the card centre plus primary translation - never reaches them. Outline
-     * and content therefore disagree by the pose amount, only on the running card.
-     *
-     * Fold the recorded running-task pose into the simulator fields for the duration
-     * of each apply() and restore them afterwards, so native animations that own
-     * those fields (entry, dismiss, grid) are untouched between applies. The math
-     * (pivot compensation) is StackPose.liveTileSync(). redrawLiveTile() runs from
-     * RecentsView.dispatchDraw(), so every drawn frame re-syncs; the one-arg apply()
-     * delegates to the two-arg one, hence the args-length guard against double-folding.
-     */
-    private static void hookLiveTile(ClassLoader cl) throws Throwable {
-        Class<?> simulator = XposedHelpers.findClass(
-                "com.android.quickstep.util.TaskViewSimulator", cl);
-        HookTransactions.hookAllMethods(simulator, "apply", new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                if (p.args == null || p.args.length < 2) return;
-                float[] live = sLivePose;
-                if (live == null) return;
-                if (live[0] == 1f && live[1] == 0f && live[2] == 1f) return;
-                try {
-                    Object sim = p.thisObject;
-                    Object carousel = XposedHelpers.getObjectField(sim, "carouselScale");
-                    Object recentsScale = XposedHelpers.getObjectField(sim, "recentsViewScale");
-                    Object primary = XposedHelpers.getObjectField(sim, "taskPrimaryTranslation");
-                    Object secondary = XposedHelpers.getObjectField(
-                            sim, "taskSecondaryTranslation");
-                    PointF pivot = (PointF) XposedHelpers.getObjectField(sim, "mPivot");
-                    float carouselValue = XposedHelpers.getFloatField(carousel, "value");
-                    float recentsValue = XposedHelpers.getFloatField(recentsScale, "value");
-                    float primaryValue = XposedHelpers.getFloatField(primary, "value");
-                    float secondaryValue = XposedHelpers.getFloatField(secondary, "value");
-                    boolean axisX = (int) live[5] == StackOrientation.AXIS_X;
-                    float[] sync = StackPose.liveTileSync(live[0], live[1], live[2],
-                            live[3], live[4],
-                            axisX ? pivot.x : pivot.y, axisX ? pivot.y : pivot.x,
-                            carouselValue, recentsValue);
-                    Object params = p.args[0];
-                    float targetAlpha = ((Float) XposedHelpers.callMethod(
-                            params, "getTargetAlpha")).floatValue();
-                    // Stash natives for exact restore in afterHookedMethod.
-                    p.setObjectExtra("sr_live_orig", new float[] {
-                            carouselValue, primaryValue, secondaryValue, targetAlpha});
-                    XposedHelpers.setFloatField(carousel, "value", sync[0]);
-                    XposedHelpers.setFloatField(primary, "value", primaryValue + sync[1]);
-                    XposedHelpers.setFloatField(secondary, "value", secondaryValue + sync[2]);
-                    if (sync[3] != 1f) {
-                        XposedHelpers.callMethod(params, "setTargetAlpha",
-                                targetAlpha * sync[3]);
-                    }
-                } catch (Throwable t) {
-                    // Variant without these fields: leave the surface native (pre-fix
-                    // behaviour on the running card) instead of breaking the frame.
-                    p.setObjectExtra("sr_live_orig", null);
-                    logThrottled("[StackedRecents] live tile sync skipped", t);
-                }
-            }
-
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                Object extra = p.getObjectExtra("sr_live_orig");
-                if (!(extra instanceof float[])) return;
-                float[] orig = (float[]) extra;
-                try {
-                    Object sim = p.thisObject;
-                    XposedHelpers.setFloatField(
-                            XposedHelpers.getObjectField(sim, "carouselScale"), "value", orig[0]);
-                    XposedHelpers.setFloatField(
-                            XposedHelpers.getObjectField(sim, "taskPrimaryTranslation"),
-                            "value", orig[1]);
-                    XposedHelpers.setFloatField(
-                            XposedHelpers.getObjectField(sim, "taskSecondaryTranslation"),
-                            "value", orig[2]);
-                    if (p.args != null && p.args.length >= 1 && p.args[0] != null) {
-                        XposedHelpers.callMethod(p.args[0], "setTargetAlpha", orig[3]);
-                    }
-                } catch (Throwable t) {
-                    logThrottled("[StackedRecents] live tile sync restore failed", t);
-                }
-            }
-        });
-    }
-
-    /** True for the running task's card; false when the Launcher has no such query. */
-    private static boolean isRunningTask(View task) {
-        try {
-            if (mIsRunningTask == null) {
-                mIsRunningTask = sTaskViewClass.getMethod("isRunningTask");
-            }
-            return Boolean.TRUE.equals(mIsRunningTask.invoke(task));
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    /** Drop the recorded live pose if it belongs to {@code task}. */
-    private static void clearLivePose(View task) {
-        if (sLivePoseTask == task) {
-            sLivePose = null;
-            sLivePoseTask = null;
-        }
-    }
-
-    // ------------------------------------------------------ post-entry heal
-
-    /**
-     * Schedule the one-shot heal for this overview session. Called from every
-     * update(); the decision function gates it to "entry settled + running card
-     * present + not healed yet", and leaving overview (stack inactive) resets the
-     * session so the next entry heals again. The delay keeps it clear of the entry
-     * animation and of a swipe-up-and-hold scrub: if the amount has dropped again
-     * when the runnable fires, it retries within a bounded budget instead of
-     * switching mid-gesture.
-     */
-    private static void maybeScheduleHeal(final View recents, ViewGroup group,
-            boolean active, float amount) {
-        if (!active || amount < 0.5f) {
-            // Leaving overview, or a new entry still animating in (fullscreenProgress
-            // high): either way the next settled entry is a new session. Without the
-            // amount reset, HEALED would survive into the next entry whenever no
-            // inactive update() happens to run on the way out.
-            HEALED.remove(recents);
-            HEAL_ATTEMPTS.remove(recents);
-            Runnable pending = HEAL_FRAMES.remove(recents);
-            if (pending != null) recents.removeCallbacks(pending);
-            return;
-        }
-        if (HEAL_FRAMES.containsKey(recents)) return;
-        int decision = StackPose.healDecision(true, amount, runningTaskView(group) != null,
-                HEALED.containsKey(recents), 0, HEAL_MAX_ATTEMPTS);
-        if (decision != StackPose.HEAL_NOW) return;
-        Runnable heal = new Runnable() {
-            @Override public void run() {
-                HEAL_FRAMES.remove(recents);
-                runHeal(recents);
-            }
-        };
-        HEAL_FRAMES.put(recents, heal);
-        recents.postDelayed(heal, HEAL_DELAY_MS);
-    }
-
-    private static void runHeal(final View recents) {
-        if (!(recents instanceof ViewGroup) || recents.getWindowToken() == null) return;
-        ViewGroup group = (ViewGroup) recents;
-        float amount;
-        try {
-            amount = sStackActive ? amount(recents) : 0f;
-        } catch (Throwable t) {
-            return;
-        }
-        Integer prevAttempts = HEAL_ATTEMPTS.get(recents);
-        int attempts = prevAttempts == null ? 0 : prevAttempts.intValue();
-        View running = runningTaskView(group);
-        int decision = StackPose.healDecision(sStackActive, amount, running != null,
-                HEALED.containsKey(recents), attempts, HEAL_MAX_ATTEMPTS);
-        if (decision == StackPose.HEAL_RETRY) {
-            HEAL_ATTEMPTS.put(recents, attempts + 1);
-            Runnable retry = new Runnable() {
-                @Override public void run() {
-                    HEAL_FRAMES.remove(recents);
-                    runHeal(recents);
-                }
-            };
-            HEAL_FRAMES.put(recents, retry);
-            recents.postDelayed(retry, HEAL_RETRY_MS);
-            return;
-        }
-        if (decision != StackPose.HEAL_NOW) {
-            // Give up for this session rather than rescheduling from every update().
-            if (decision == StackPose.HEAL_GIVE_UP) HEALED.put(recents, Boolean.TRUE);
-            return;
-        }
-        HEALED.put(recents, Boolean.TRUE);
-        HEAL_ATTEMPTS.remove(recents);
-        // First force every pose back onto its card (covers any native direct
-        // setScale/setTranslation that bypassed the apply hooks), then end live-tile
-        // mode exactly like a screenshot does: switchToScreenshot captures a fresh
-        // bitmap into the thumbnail and only runs the callback after that frame is
-        // drawn, then finishRecentsAnimation releases the app surface leash.
-        forceReapplyPoses(recents, group);
-        if (running != null && !showScreenshot(running)) {
-            switchRunningTaskToScreenshot(recents, group);
-        }
-    }
-
-    /** The running task's card, or null when overview was not entered from an app. */
-    private static View runningTaskView(ViewGroup group) {
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (isTaskView(child) && isRunningTask(child)) return child;
-        }
-        return null;
-    }
-
-    /** True when the card already shows a snapshot instead of the live surface. */
-    private static boolean showScreenshot(View task) {
-        try {
-            return Boolean.TRUE.equals(XposedHelpers.callMethod(task, "showScreenshot"));
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    /**
-     * Re-compose every pose onto its card regardless of the APPLIED cache, re-sync
-     * snapshot radii/outlines, and redraw. Cheap and one-shot; no IPC.
-     */
-    private static void forceReapplyPoses(View recents, ViewGroup group) {
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (isTaskView(child)) APPLIED.remove(child);
-        }
-        update(recents);
-        for (int i = 0; i < group.getChildCount(); i++) {
-            View child = group.getChildAt(i);
-            if (!isTaskView(child)) continue;
-            float[] pose = POSE.get(child);
-            if (pose != null && pose[0] != 1f) syncSnapshotRadius(child);
-            child.invalidateOutline();
-        }
-        group.invalidate();
-    }
-
-    /**
-     * RecentsView.switchToScreenshot(callback) + finishRecentsAnimation(true,
-     * shouldPip=false, null), via reflection with signature fallbacks. This is the
-     * native path startHome()/launchTask() use to end live-tile mode; afterwards
-     * the first card is a snapshot inside the TaskView and launch goes through the
-     * ordinary task-launch animation. screenshotTask() inside switchToScreenshot is
-     * a single WM binder call on the main thread, the same call the native paths
-     * make; it runs once per overview session, after entry has settled.
-     */
-    private static void switchRunningTaskToScreenshot(final View recents,
-            final ViewGroup group) {
-        final Runnable finish = new Runnable() {
-            @Override public void run() {
-                finishRecentsAnimation(recents);
-                forceReapplyPoses(recents, group);
-            }
-        };
-        try {
-            Method switchMethod = null;
-            for (Method m : recents.getClass().getMethods()) {
-                if (!"switchToScreenshot".equals(m.getName())) continue;
-                Class<?>[] params = m.getParameterTypes();
-                if (params.length == 1 && params[0] == Runnable.class) {
-                    switchMethod = m;
-                    break;
-                }
-                if (params.length == 2 && params[1] == Runnable.class) switchMethod = m;
-            }
-            if (switchMethod == null) {
-                logThrottled("[StackedRecents] switchToScreenshot unavailable; "
-                        + "live tile left as-is");
-                return;
-            }
-            if (switchMethod.getParameterTypes().length == 1) {
-                switchMethod.invoke(recents, finish);
-            } else {
-                // (ThumbnailData, Runnable): null thumbnail = refresh existing.
-                switchMethod.invoke(recents, null, finish);
-            }
-            XposedBridge.log("[StackedRecents] post-entry heal: switched running "
-                    + "task to screenshot");
-        } catch (Throwable t) {
-            logThrottled("[StackedRecents] switchToScreenshot failed; "
-                    + "live tile left as-is", t);
-        }
-    }
-
-    private static void finishRecentsAnimation(View recents) {
-        try {
-            // shouldPip=false: staying in overview, no PiP user-leave hint.
-            XposedHelpers.callMethod(recents, "finishRecentsAnimation",
-                    true, false, null);
-        } catch (Throwable t) {
-            try {
-                XposedHelpers.callMethod(recents, "finishRecentsAnimation",
-                        true, null);
-            } catch (Throwable t2) {
-                logThrottled("[StackedRecents] finishRecentsAnimation failed", t2);
-            }
-        }
-    }
-
-    /** Restore the native alpha after the pose is gone; no-op if it was never observed. */
-    private static void restoreNativeAlpha(View task) {
-        float[] state = ALPHA_STATE.get(task);
-        if (state == null) return;
-        // Only restore if the view still carries our composed result; if the Launcher
-        // has written alpha since, its value wins.
-        if (task.getAlpha() != state[2]) return;
-        float restored = StackPose.alphaOnClear(state);
-        if (!Float.isNaN(restored)) task.setAlpha(restored);
-    }
-
-    /**
      * MultiValueAlpha.apply() ends in View.setAlpha(), which assigns absolutely. Multiplying after
      * that call lands the factor exactly once; pre-multiplying would be overwritten by the write.
-     * The composition state also records the native alpha so applyPose() can push alpha
-     * actively when only the pose alpha changes (see StackPose.newAlphaState()).
      */
     private static void hookMultiValueAlpha(ClassLoader cl) throws Throwable {
         Class<?> mva = XposedHelpers.findClass("com.android.launcher3.util.MultiValueAlpha", cl);
@@ -723,17 +371,9 @@ public final class StackGeometry {
                 Object target = XposedHelpers.getObjectField(p.thisObject, "mTarget");
                 if (!(target instanceof View)) return;
                 View v = (View) target;
-                // Only TaskViews carry a pose; leave every other alpha target untouched.
-                if (!isTaskView(v)) return;
+                float nativeAlpha = v.getAlpha();
                 float[] pose = POSE.get(target);
-                float[] state = ALPHA_STATE.get(v);
-                if (state == null) {
-                    state = StackPose.newAlphaState();
-                    ALPHA_STATE.put(v, state);
-                }
-                float composed = StackPose.alphaOnNativeApply(state, v.getAlpha(),
-                        pose != null ? pose[2] : 1f);
-                if (composed != v.getAlpha()) v.setAlpha(composed);
+                if (pose != null && pose[2] < 1f) v.setAlpha(nativeAlpha * pose[2]);
             }
         });
     }
@@ -1084,6 +724,196 @@ public final class StackGeometry {
         }
     }
 
+
+    // ------------------------------------------------------ post-entry heal
+
+    /**
+     * Schedule the one-shot heal for this overview session. Called from every
+     * update(); the decision function gates it to "entry settled + running card
+     * present + not healed yet". The delay keeps it clear of the entry animation
+     * and of a swipe-up-and-hold scrub: if the amount has dropped again when the
+     * runnable fires, it retries within a bounded budget instead of switching
+     * mid-gesture.
+     */
+    private static void maybeScheduleHeal(final View recents, ViewGroup group,
+            boolean active, float amount) {
+        if (!active || amount < 0.5f) {
+            // Leaving overview, or a new entry still animating in (fullscreenProgress
+            // high): either way the next settled entry is a new session. Without the
+            // amount reset, HEALED would survive into the next entry whenever no
+            // inactive update() happens to run on the way out.
+            HEALED.remove(recents);
+            HEAL_ATTEMPTS.remove(recents);
+            Runnable pending = HEAL_FRAMES.remove(recents);
+            if (pending != null) recents.removeCallbacks(pending);
+            return;
+        }
+        if (HEAL_FRAMES.containsKey(recents)) return;
+        int decision = StackPose.healDecision(true, amount, runningTaskView(group) != null,
+                HEALED.containsKey(recents), 0, HEAL_MAX_ATTEMPTS);
+        if (decision != StackPose.HEAL_NOW) return;
+        Runnable heal = new Runnable() {
+            @Override public void run() {
+                HEAL_FRAMES.remove(recents);
+                runHeal(recents);
+            }
+        };
+        HEAL_FRAMES.put(recents, heal);
+        recents.postDelayed(heal, HEAL_DELAY_MS);
+    }
+
+    private static void runHeal(final View recents) {
+        if (!(recents instanceof ViewGroup) || recents.getWindowToken() == null) return;
+        ViewGroup group = (ViewGroup) recents;
+        float amount;
+        try {
+            amount = sStackActive ? amount(recents) : 0f;
+        } catch (Throwable t) {
+            return;
+        }
+        Integer prevAttempts = HEAL_ATTEMPTS.get(recents);
+        int attempts = prevAttempts == null ? 0 : prevAttempts.intValue();
+        View running = runningTaskView(group);
+        int decision = StackPose.healDecision(sStackActive, amount, running != null,
+                HEALED.containsKey(recents), attempts, HEAL_MAX_ATTEMPTS);
+        if (decision == StackPose.HEAL_RETRY) {
+            HEAL_ATTEMPTS.put(recents, attempts + 1);
+            Runnable retry = new Runnable() {
+                @Override public void run() {
+                    HEAL_FRAMES.remove(recents);
+                    runHeal(recents);
+                }
+            };
+            HEAL_FRAMES.put(recents, retry);
+            recents.postDelayed(retry, HEAL_RETRY_MS);
+            return;
+        }
+        if (decision != StackPose.HEAL_NOW) {
+            // Give up for this session rather than rescheduling from every update().
+            if (decision == StackPose.HEAL_GIVE_UP) HEALED.put(recents, Boolean.TRUE);
+            return;
+        }
+        HEALED.put(recents, Boolean.TRUE);
+        HEAL_ATTEMPTS.remove(recents);
+        // End live-tile mode exactly like a screenshot does: switchToScreenshot
+        // captures a fresh bitmap into the thumbnail and only runs the callback
+        // after that frame is drawn, then finishRecentsAnimation releases the app
+        // surface leash. Re-apply poses around it so the snapshot lands posed.
+        forceReapplyPoses(recents, group);
+        if (running != null && !showScreenshot(running)) {
+            switchRunningTaskToScreenshot(recents, group);
+        }
+    }
+
+    /** The running task's card, or null when overview was not entered from an app. */
+    private static View runningTaskView(ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (isTaskView(child) && isRunningTask(child)) return child;
+        }
+        return null;
+    }
+
+    private static boolean isRunningTask(View task) {
+        try {
+            if (mIsRunningTask == null) {
+                mIsRunningTask = sTaskViewClass.getMethod("isRunningTask");
+            }
+            return Boolean.TRUE.equals(mIsRunningTask.invoke(task));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** True when the card already shows a snapshot instead of the live surface. */
+    private static boolean showScreenshot(View task) {
+        try {
+            return Boolean.TRUE.equals(XposedHelpers.callMethod(task, "showScreenshot"));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Re-compose every pose onto its card regardless of the APPLIED cache and
+     * redraw, covering any native direct setScale/setTranslation that bypassed
+     * the apply hooks. Cheap and one-shot; no IPC.
+     */
+    private static void forceReapplyPoses(View recents, ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (isTaskView(child)) APPLIED.remove(child);
+        }
+        update(recents);
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (isTaskView(child)) child.invalidateOutline();
+        }
+        group.invalidate();
+    }
+
+    /**
+     * RecentsView.switchToScreenshot(callback) + finishRecentsAnimation(true,
+     * shouldPip=false, null), via reflection with signature fallbacks. This is the
+     * native path startHome()/launchTask() use to end live-tile mode; afterwards
+     * the first card is a snapshot inside the TaskView and launch goes through the
+     * ordinary task-launch animation. screenshotTask() inside switchToScreenshot is
+     * a single WM binder call on the main thread, the same call the native paths
+     * make; it runs once per overview session, after entry has settled.
+     */
+    private static void switchRunningTaskToScreenshot(final View recents,
+            final ViewGroup group) {
+        final Runnable finish = new Runnable() {
+            @Override public void run() {
+                finishRecentsAnimation(recents);
+                forceReapplyPoses(recents, group);
+            }
+        };
+        try {
+            Method switchMethod = null;
+            for (Method m : recents.getClass().getMethods()) {
+                if (!"switchToScreenshot".equals(m.getName())) continue;
+                Class<?>[] params = m.getParameterTypes();
+                if (params.length == 1 && params[0] == Runnable.class) {
+                    switchMethod = m;
+                    break;
+                }
+                if (params.length == 2 && params[1] == Runnable.class) switchMethod = m;
+            }
+            if (switchMethod == null) {
+                logThrottled("[StackedRecents] switchToScreenshot unavailable; "
+                        + "live tile left as-is");
+                return;
+            }
+            if (switchMethod.getParameterTypes().length == 1) {
+                switchMethod.invoke(recents, finish);
+            } else {
+                // (ThumbnailData, Runnable): null thumbnail = refresh existing.
+                switchMethod.invoke(recents, null, finish);
+            }
+            XposedBridge.log("[StackedRecents] post-entry heal: switched running "
+                    + "task to screenshot");
+        } catch (Throwable t) {
+            logThrottled("[StackedRecents] switchToScreenshot failed; "
+                    + "live tile left as-is", t);
+        }
+    }
+
+    private static void finishRecentsAnimation(View recents) {
+        try {
+            // shouldPip=false: staying in overview, no PiP user-leave hint.
+            XposedHelpers.callMethod(recents, "finishRecentsAnimation",
+                    true, false, null);
+        } catch (Throwable t) {
+            try {
+                XposedHelpers.callMethod(recents, "finishRecentsAnimation",
+                        true, null);
+            } catch (Throwable t2) {
+                logThrottled("[StackedRecents] finishRecentsAnimation failed", t2);
+            }
+        }
+    }
+
     /** Clear every TaskView pose in the group; returns true if any card actually changed. */
     private static boolean clearAllPoses(ViewGroup group) {
         boolean changed = false;
@@ -1364,38 +1194,6 @@ public final class StackGeometry {
         // TaskView instances are recycled. Refresh task-id publication even when the visual pose
         // is unchanged, otherwise a newly assigned task can inherit no launch-origin mapping.
         publishToLaunch(task, pose[0], pose[1], orientation.axis());
-        // Record the running task's pose for live-tile sync (see hookLiveTile). The
-        // centre is the native rendered centre: laid-out start - scroll + native
-        // translation (view translation minus the previously applied pose part).
-        if (isRunningTask(task)) {
-            float prevPoseTranslation = applied != null
-                    && (int) applied[3] == orientation.axis() ? applied[1] : 0f;
-            float nativePrimaryTranslation = orientation.primaryStart(
-                    task.getTranslationX(), task.getTranslationY()) - prevPoseTranslation;
-            float centrePrimary = orientation.primaryStart(task.getLeft(), task.getTop())
-                    - scroll + nativePrimaryTranslation + primarySize / 2f;
-            boolean axisX = orientation.axis() == StackOrientation.AXIS_X;
-            float centreSecondary = (axisX ? task.getTop() : task.getLeft())
-                    + (axisX ? task.getTranslationY() : task.getTranslationX())
-                    + (axisX ? task.getHeight() : task.getWidth()) / 2f;
-            sLivePose = new float[] {pose[0], pose[1], pose[2],
-                    centrePrimary, centreSecondary, orientation.axis()};
-            sLivePoseTask = task;
-        } else {
-            clearLivePose(task);
-        }
-        // Push alpha actively when the pose alpha changed: the MultiValueAlpha hook only
-        // runs when the Launcher recomputes its own alpha channels, so without this the
-        // view keeps the alpha of wherever the card was when that last happened.
-        if (applied == null || applied[2] != pose[2]) {
-            float[] alphaState = ALPHA_STATE.get(task);
-            if (alphaState != null) {
-                float composed = StackPose.alphaOnPoseChange(alphaState, pose[2]);
-                if (!Float.isNaN(composed) && composed != task.getAlpha()) {
-                    task.setAlpha(composed);
-                }
-            }
-        }
         if (!changed) return 0;
 
         APPLIED.put(task, new float[] {pose[0], pose[1], pose[2], orientation.axis()});
@@ -1408,7 +1206,6 @@ public final class StackGeometry {
     }
 
     private static boolean clearPose(View task) {
-        clearLivePose(task);
         APPLIED.remove(task);
         CardSettle settle = SETTLE.remove(task);
         if (settle != null) settle.reset();
@@ -1421,8 +1218,6 @@ public final class StackGeometry {
         applyNative(task, "applyScale");
         applyNative(task, "applyTranslationX");
         applyNative(task, "applyTranslationY");
-        restoreNativeAlpha(task);
-        task.invalidateOutline();
         return true;
     }
 
