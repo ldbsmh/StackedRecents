@@ -61,9 +61,12 @@ public final class GeometryTest {
         ok("4th card is not clamped to the 3rd", s4 < s3 - 1e-4f);
         near("scale at behind=4", s4, 0.90f, 1e-4f);
 
-        // 4. First card behind exposes ~17.7% of its width (matches the upstream comment).
+        // 4. First card behind peeks out ~17.7% of its width on the back side (left in
+        //    LTR): its rendered offset is negative even though its page sits past the
+        //    front card, so each successive card is covered by the one before it.
         float[] first = StackPose.compute(W, SP, STRIDE, 1f, 1f, 0.28f, 0.025f);
-        near("first behind card exposure", (first[1] + STRIDE) / W, 0.177f, 0.005f);
+        near("first behind card exposure", -(first[1] + STRIDE) / W, 0.177f, 0.005f);
+        ok("first behind card renders on the back side", first[1] + STRIDE < 0f);
 
         // 4b. direction == 0 means "no measurable order" (single card, or neighbours not laid out
         //     yet). The card must not move at all - an empty stack must not emit a translation.
@@ -112,34 +115,38 @@ public final class GeometryTest {
         near("amount=0 tx", off[1], 0f, 1e-6f);
         near("amount=0 alpha", off[2], 1f, 1e-6f);
 
-        // 6. The stack is symmetric: cards on the passed side (negative offset) compress
-        //    towards the front card with the mirror image of the behind-side pose, instead
-        //    of staying at their flat page offsets with gaps between them.
-        float[] passed = StackPose.compute(W, SP, -2 * STRIDE, 1f, 1f, 0.28f, 0.025f);
-        float[] behind2 = StackPose.compute(W, SP, 2 * STRIDE, 1f, 1f, 0.28f, 0.025f);
-        near("passed card tx mirrors behind card", passed[1], -behind2[1], 1e-6f);
-        near("passed card scale mirrors behind card", passed[0], behind2[0], 1e-6f);
-        ok("passed card is pulled towards the front card", passed[1] > 0f);
-        // First passed card exposes the same sliver as the first behind card.
-        float[] firstPassed = StackPose.compute(W, SP, -STRIDE, 1f, 1f, 0.28f, 0.025f);
-        near("first passed card exposure", -(firstPassed[1] - STRIDE) / W, 0.177f, 0.005f);
-
-        // 6b. Symmetry and continuity across the front card: rendered offset is an odd,
-        //     monotonic function of position and scale an even one, with no jump or kink at
-        //     position 0, so a card swiped through the centre moves smoothly and the settle
-        //     residual keeps anchoring it on both sides.
-        float prevRendered = -Float.MAX_VALUE;
-        for (int i = -24; i <= 24; i++) {
-            float pos = i * 0.25f;
-            float[] plus = StackPose.compute(W, SP, pos * STRIDE, 1f, 1f, 0.28f, 0.025f);
-            float[] minus = StackPose.compute(W, SP, -pos * STRIDE, 1f, 1f, 0.28f, 0.025f);
-            near("scale symmetric at position " + pos, minus[0], plus[0], 1e-6f);
-            near("rendered offset antisymmetric at position " + pos,
-                    -pos * STRIDE + minus[1], -(pos * STRIDE + plus[1]), 1e-3f);
-            float rendered = pos * STRIDE + plus[1];
-            ok("rendered offset monotonic at position " + pos, rendered > prevRendered);
-            prevRendered = rendered;
+        // 6. Monotonic deck: passed cards (negative position, newer tasks) keep their
+        //    flat page offset at full size and slide away on top; only behind cards
+        //    stack, peeking out to the back side in order.
+        for (float pos : new float[] {-3f, -2f, -1f, -0.5f, 0f}) {
+            float[] passed = StackPose.compute(W, SP, pos * STRIDE, 1f, 1f, 0.28f, 0.025f);
+            near("passed card untransformed tx at " + pos, passed[1], 0f, 1e-6f);
+            near("passed card untransformed scale at " + pos, passed[0], 1f, 1e-6f);
         }
+        // One page past the front slot a passed card has cleared it entirely, so the
+        // card it was covering shows in full underneath it.
+        float[] cleared = StackPose.compute(W, SP, -STRIDE, 1f, 1f, 0.28f, 0.025f);
+        ok("passed card clears the front slot", -STRIDE + cleared[1] + W <= 0f);
+
+        // 6b. Behind cards layer in order: rendered offset moves monotonically to the
+        //     back side with depth, each successive sliver thinner than the last, and
+        //     deep cards converge instead of marching off screen.
+        float prevRendered = 0f;
+        float prevSliver = Float.MAX_VALUE;
+        for (int i = 1; i <= 12; i++) {
+            float[] p = StackPose.compute(W, SP, i * STRIDE, 1f, 1f, 0.28f, 0.025f);
+            float rendered = i * STRIDE + p[1];
+            ok("behind rendered moves back at depth " + i, rendered < prevRendered);
+            float sliver = prevRendered - rendered;
+            ok("behind sliver thins at depth " + i, sliver < prevSliver);
+            ok("behind rendered bounded at depth " + i, rendered > -0.28f * W);
+            prevRendered = rendered;
+            prevSliver = sliver;
+        }
+
+        // 6c. Continuity through the front slot: no jump as a card is swiped from the
+        //     stack into the front position and on out the passed side, and the pose
+        //     at the front slot itself is the identity from both branches.
         float eps = 0.001f * STRIDE;
         float renderedBeforeCentre = -eps
                 + StackPose.compute(W, SP, -eps, 1f, 1f, 0.28f, 0.025f)[1];
@@ -147,18 +154,35 @@ public final class GeometryTest {
                 + StackPose.compute(W, SP, eps, 1f, 1f, 0.28f, 0.025f)[1];
         ok("no jump through the centre",
                 Math.abs(renderedAfterCentre - renderedBeforeCentre) < 0.01f * STRIDE);
-        // Partial amount (fullscreen/grid/modal gating) stays symmetric too.
-        float[] partialPlus = StackPose.compute(W, SP, 2 * STRIDE, 1f, 0.5f, 0.28f, 0.025f);
-        float[] partialMinus = StackPose.compute(W, SP, -2 * STRIDE, 1f, 0.5f, 0.28f, 0.025f);
-        near("partial amount tx symmetric", partialMinus[1], -partialPlus[1], 1e-6f);
-        near("partial amount scale symmetric", partialMinus[0], partialPlus[0], 1e-6f);
+        float prevSwipe = -Float.MAX_VALUE;
+        for (int i = -40; i <= 0; i++) {
+            // Swipe progression of one card: behind (position 2) to front (0) is the
+            // second half; here position runs -2..0 (front to passed) rendered must
+            // move monotonically away, never back over the revealed card.
+            float pos = i * 0.05f;
+            float rendered = pos * STRIDE
+                    + StackPose.compute(W, SP, pos * STRIDE, 1f, 1f, 0.28f, 0.025f)[1];
+            ok("passed rendered monotonic at " + pos, rendered > prevSwipe);
+            prevSwipe = rendered;
+        }
+        // Partial amount (fullscreen/grid/modal gating) interpolates towards the deck
+        // pose and leaves passed cards untouched at any amount.
+        float[] partialBehind = StackPose.compute(W, SP, 2 * STRIDE, 1f, 0.5f, 0.28f, 0.025f);
+        float[] fullBehind = StackPose.compute(W, SP, 2 * STRIDE, 1f, 1f, 0.28f, 0.025f);
+        near("partial amount tx interpolates", partialBehind[1], fullBehind[1] * 0.5f, 1e-3f);
+        float[] partialPassed = StackPose.compute(W, SP, -2 * STRIDE, 1f, 0.5f, 0.28f, 0.025f);
+        near("partial amount passed tx", partialPassed[1], 0f, 1e-6f);
+        near("partial amount passed scale", partialPassed[0], 1f, 1e-6f);
 
-        // 7. RTL mirrors the stacking direction. In RTL the older cards sit at negative offsets,
-        // so mirroring the input is what mirrors the output.
+        // 7. RTL mirrors the deck: behind cards peek out to the right instead of the
+        //    left, passed cards still slide away flat.
         float[] ltr = StackPose.compute(W, SP, 2 * STRIDE, 1f, 1f, 0.28f, 0.025f);
         float[] rtl = StackPose.compute(W, SP, -2 * STRIDE, -1f, 1f, 0.28f, 0.025f);
         near("RTL mirrors tx", rtl[1], -ltr[1], 1e-6f);
         near("RTL mirrors scale", rtl[0], ltr[0], 1e-6f);
+        ok("RTL behind card renders on the back side", -2 * STRIDE + rtl[1] > 0f);
+        float[] rtlPassed = StackPose.compute(W, SP, STRIDE, -1f, 1f, 0.28f, 0.025f);
+        near("RTL passed card untransformed", rtlPassed[1], 0f, 1e-6f);
 
         System.out.printf("%n%d checks, %d failures%n", checks, failures);
         if (failures > 0) System.exit(1);
