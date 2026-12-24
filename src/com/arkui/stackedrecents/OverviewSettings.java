@@ -35,45 +35,55 @@ public final class OverviewSettings {
     private OverviewSettings() {}
 
     public static int getCardScalePercent(Context ctx) {
-        int file = OverviewSettingsStore.readScalePercent(ctx, Integer.MIN_VALUE);
-        if (file != Integer.MIN_VALUE) {
-            return clamp(file, MIN_CARD_SCALE_PERCENT, MAX_CARD_SCALE_PERCENT);
-        }
-        try {
-            return clamp(Settings.System.getInt(ctx.getContentResolver(),
-                    KEY_CARD_SCALE_PERCENT, DEFAULT_CARD_SCALE_PERCENT),
-                    MIN_CARD_SCALE_PERCENT, MAX_CARD_SCALE_PERCENT);
-        } catch (Throwable t) {
-            return DEFAULT_CARD_SCALE_PERCENT;
-        }
+        return getCardSettings(ctx)[0];
     }
 
     public static int getCardShiftDp(Context ctx) {
-        int file = OverviewSettingsStore.readShiftDp(ctx, Integer.MIN_VALUE);
-        if (file != Integer.MIN_VALUE) {
-            return clamp(file, MIN_CARD_SHIFT_DP, MAX_CARD_SHIFT_DP);
-        }
+        return getCardSettings(ctx)[1];
+    }
+
+    /**
+     * Both effective values as one snapshot: {scalePercent, shiftDp}. The file pair is read in
+     * a single open; each dimension missing from the file falls back to its Settings.System
+     * (adb) value, then to the default. Callers serving both values together (the content
+     * provider) must use this instead of two independent reads, which could straddle a write.
+     */
+    public static int[] getCardSettings(Context ctx) {
+        int[] file = OverviewSettingsStore.readPair(ctx);
+        int scale = file[0] != OverviewSettingsStore.MISSING
+                ? clamp(file[0], MIN_CARD_SCALE_PERCENT, MAX_CARD_SCALE_PERCENT)
+                : systemValue(ctx, KEY_CARD_SCALE_PERCENT, DEFAULT_CARD_SCALE_PERCENT,
+                        MIN_CARD_SCALE_PERCENT, MAX_CARD_SCALE_PERCENT);
+        int shift = file[1] != OverviewSettingsStore.MISSING
+                ? clamp(file[1], MIN_CARD_SHIFT_DP, MAX_CARD_SHIFT_DP)
+                : systemValue(ctx, KEY_CARD_SHIFT_DP, DEFAULT_CARD_SHIFT_DP,
+                        MIN_CARD_SHIFT_DP, MAX_CARD_SHIFT_DP);
+        return new int[] {scale, shift};
+    }
+
+    private static int systemValue(Context ctx, String key, int fallback, int min, int max) {
         try {
-            return clamp(Settings.System.getInt(ctx.getContentResolver(),
-                    KEY_CARD_SHIFT_DP, DEFAULT_CARD_SHIFT_DP),
-                    MIN_CARD_SHIFT_DP, MAX_CARD_SHIFT_DP);
+            return clamp(Settings.System.getInt(ctx.getContentResolver(), key, fallback),
+                    min, max);
         } catch (Throwable t) {
-            return DEFAULT_CARD_SHIFT_DP;
+            return fallback;
         }
     }
 
-    /** UI write path: file store only, never throws. */
+    /**
+     * UI write path: file store only, never throws. The dimension not being edited keeps its
+     * currently effective value (file, else the adb Settings.System fallback), so saving one
+     * slider cannot reset the other dimension to its default.
+     */
     public static void setCardScalePercent(Context ctx, int percent) {
         int scale = clamp(percent, MIN_CARD_SCALE_PERCENT, MAX_CARD_SCALE_PERCENT);
-        int shift = clamp(OverviewSettingsStore.readShiftDp(ctx, DEFAULT_CARD_SHIFT_DP),
-                MIN_CARD_SHIFT_DP, MAX_CARD_SHIFT_DP);
+        int shift = getCardShiftDp(ctx);
         OverviewSettingsStore.write(ctx, scale, shift);
     }
 
     public static void setCardShiftDp(Context ctx, int dp) {
         int shift = clamp(dp, MIN_CARD_SHIFT_DP, MAX_CARD_SHIFT_DP);
-        int scale = clamp(OverviewSettingsStore.readScalePercent(ctx, DEFAULT_CARD_SCALE_PERCENT),
-                MIN_CARD_SCALE_PERCENT, MAX_CARD_SCALE_PERCENT);
+        int scale = getCardScalePercent(ctx);
         OverviewSettingsStore.write(ctx, scale, shift);
     }
 

@@ -19,7 +19,8 @@ public final class SettleTest {
 
     private static void near(String what, float got, float want, float tol) {
         checks++;
-        if (Math.abs(got - want) > tol) {
+        // !(diff <= tol), not diff > tol: a NaN diff must fail, not slip through.
+        if (!(Math.abs(got - want) <= tol)) {
             failures++;
             System.out.printf("FAIL %s: got %.4f want %.4f%n", what, got, want);
         }

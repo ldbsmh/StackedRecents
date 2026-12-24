@@ -33,11 +33,11 @@ public final class OverviewContentProvider extends ContentProvider {
         if (ctx == null) return null;
         if (!METHOD_READ.equals(method)) throw new IllegalArgumentException("method");
         if (!isAllowedCaller(ctx)) throw new SecurityException("not allowed");
-        int scale = OverviewSettings.getCardScalePercent(ctx);
-        int shift = OverviewSettings.getCardShiftDp(ctx);
+        // One snapshot of the pair, so a concurrent settings write cannot tear scale/shift.
+        int[] settings = OverviewSettings.getCardSettings(ctx);
         Bundle result = new Bundle();
-        result.putInt(KEY_SCALE, scale);
-        result.putInt(KEY_SHIFT, shift);
+        result.putInt(KEY_SCALE, settings[0]);
+        result.putInt(KEY_SHIFT, settings[1]);
         return result;
     }
 
@@ -57,11 +57,10 @@ public final class OverviewContentProvider extends ContentProvider {
     @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) {
         android.content.Context ctx = getContext();
         if (ctx == null || !isAllowedCaller(ctx)) return null;
-        int scale = OverviewSettings.getCardScalePercent(ctx);
-        int shift = OverviewSettings.getCardShiftDp(ctx);
+        int[] settings = OverviewSettings.getCardSettings(ctx);
         android.database.MatrixCursor c = new android.database.MatrixCursor(
                 new String[] { "card_scale_percent", "card_shift_dp" });
-        c.addRow(new Object[] { scale, shift });
+        c.addRow(new Object[] { settings[0], settings[1] });
         return c;
     }
     @Override public String getType(Uri u) { return null; }
