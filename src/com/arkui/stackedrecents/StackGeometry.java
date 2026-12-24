@@ -25,6 +25,7 @@ package com.arkui.stackedrecents;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.graphics.PointF;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.MotionEvent;
@@ -97,6 +98,16 @@ public final class StackGeometry {
     private static Field fGridProgress;
     private static Field fTaskModalness;
     private static Field fIsRtl;
+    private static Method mIsRunningTask;
+    /**
+     * Pose of the running task, for live-tile synchronisation:
+     * {scale, primaryTranslation, alpha, centrePrimary, centreSecondary, axis}.
+     * The running card's content is the app's live surface, positioned by
+     * TaskViewSimulator's matrix, which never sees the pose composed onto the
+     * TaskView; hookLiveTile() folds this pose into the simulator for each apply().
+     */
+    private static volatile float[] sLivePose;
+    private static volatile View sLivePoseTask;
 
     private StackGeometry() {}
 
@@ -140,6 +151,12 @@ public final class StackGeometry {
                 new HookInstaller() { public void install() throws Throwable { hookDrawingOrder(); } });
         firstCoreFailure = installHookGroup("HAPTIC", firstCoreFailure,
                 new HookInstaller() { public void install() throws Throwable { hookHapticFeedback(); } });
+        // Optional: keep the running task's live surface aligned with its posed outline.
+        // A Launcher without TaskViewSimulator.apply(TransformParams, SurfaceTransaction)
+        // simply keeps the pre-fix behaviour on that one card.
+        installOptional("LIVE_TILE_SYNC", new HookInstaller() {
+            public void install() throws Throwable { hookLiveTile(cl); }
+        });
         // Optional: hide the "Clear all" button in recents (launcher_stack_hide_clear_all).
         // Every optional group gets its own transaction: HookTransactions refuses to register
         // outside one, and a group that fails part-way must roll back instead of leaving
@@ -301,6 +318,7 @@ public final class StackGeometry {
                  * scale was 1.0. Detach the pose here instead.
                  */
                 if (pose != null && !isInRecents(v)) {
+                    clearLivePose(v);
                     POSE.remove(v);
                     APPLIED.remove(v);
                     SETTLE.remove(v);
@@ -374,6 +392,115 @@ public final class StackGeometry {
             sSnapshotRadiusSyncFailed = true;
             logThrottled("[StackedRecents] updateSnapshotRadius unavailable; "
                     + "snapshot radius sync skipped", t);
+        }
+    }
+
+    // ------------------------------------------------- live tile synchronisation
+
+    /**
+     * The running task's card content is the app's live surface, not a snapshot. Its
+     * matrix is built by TaskViewSimulator.apply() from simulator fields (task rect,
+     * taskPrimary/SecondaryTranslation, carouselScale about a fixed pivot, scroll,
+     * recentsViewScale); the Launcher copies specific native translations into those
+     * fields (grid/modal/dismiss), but the pose composed onto the TaskView - scale
+     * about the card centre plus primary translation - never reaches them. Outline
+     * and content therefore disagree by the pose amount, only on the running card.
+     *
+     * Fold the recorded running-task pose into the simulator fields for the duration
+     * of each apply() and restore them afterwards, so native animations that own
+     * those fields (entry, dismiss, grid) are untouched between applies. The math
+     * (pivot compensation) is StackPose.liveTileSync(). redrawLiveTile() runs from
+     * RecentsView.dispatchDraw(), so every drawn frame re-syncs; the one-arg apply()
+     * delegates to the two-arg one, hence the args-length guard against double-folding.
+     */
+    private static void hookLiveTile(ClassLoader cl) throws Throwable {
+        Class<?> simulator = XposedHelpers.findClass(
+                "com.android.quickstep.util.TaskViewSimulator", cl);
+        HookTransactions.hookAllMethods(simulator, "apply", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (p.args == null || p.args.length < 2) return;
+                float[] live = sLivePose;
+                if (live == null) return;
+                if (live[0] == 1f && live[1] == 0f && live[2] == 1f) return;
+                try {
+                    Object sim = p.thisObject;
+                    Object carousel = XposedHelpers.getObjectField(sim, "carouselScale");
+                    Object recentsScale = XposedHelpers.getObjectField(sim, "recentsViewScale");
+                    Object primary = XposedHelpers.getObjectField(sim, "taskPrimaryTranslation");
+                    Object secondary = XposedHelpers.getObjectField(
+                            sim, "taskSecondaryTranslation");
+                    PointF pivot = (PointF) XposedHelpers.getObjectField(sim, "mPivot");
+                    float carouselValue = XposedHelpers.getFloatField(carousel, "value");
+                    float recentsValue = XposedHelpers.getFloatField(recentsScale, "value");
+                    float primaryValue = XposedHelpers.getFloatField(primary, "value");
+                    float secondaryValue = XposedHelpers.getFloatField(secondary, "value");
+                    boolean axisX = (int) live[5] == StackOrientation.AXIS_X;
+                    float[] sync = StackPose.liveTileSync(live[0], live[1], live[2],
+                            live[3], live[4],
+                            axisX ? pivot.x : pivot.y, axisX ? pivot.y : pivot.x,
+                            carouselValue, recentsValue);
+                    Object params = p.args[0];
+                    float targetAlpha = ((Float) XposedHelpers.callMethod(
+                            params, "getTargetAlpha")).floatValue();
+                    // Stash natives for exact restore in afterHookedMethod.
+                    p.setObjectExtra("sr_live_orig", new float[] {
+                            carouselValue, primaryValue, secondaryValue, targetAlpha});
+                    XposedHelpers.setFloatField(carousel, "value", sync[0]);
+                    XposedHelpers.setFloatField(primary, "value", primaryValue + sync[1]);
+                    XposedHelpers.setFloatField(secondary, "value", secondaryValue + sync[2]);
+                    if (sync[3] != 1f) {
+                        XposedHelpers.callMethod(params, "setTargetAlpha",
+                                targetAlpha * sync[3]);
+                    }
+                } catch (Throwable t) {
+                    // Variant without these fields: leave the surface native (pre-fix
+                    // behaviour on the running card) instead of breaking the frame.
+                    p.setObjectExtra("sr_live_orig", null);
+                    logThrottled("[StackedRecents] live tile sync skipped", t);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                Object extra = p.getObjectExtra("sr_live_orig");
+                if (!(extra instanceof float[])) return;
+                float[] orig = (float[]) extra;
+                try {
+                    Object sim = p.thisObject;
+                    XposedHelpers.setFloatField(
+                            XposedHelpers.getObjectField(sim, "carouselScale"), "value", orig[0]);
+                    XposedHelpers.setFloatField(
+                            XposedHelpers.getObjectField(sim, "taskPrimaryTranslation"),
+                            "value", orig[1]);
+                    XposedHelpers.setFloatField(
+                            XposedHelpers.getObjectField(sim, "taskSecondaryTranslation"),
+                            "value", orig[2]);
+                    if (p.args != null && p.args.length >= 1 && p.args[0] != null) {
+                        XposedHelpers.callMethod(p.args[0], "setTargetAlpha", orig[3]);
+                    }
+                } catch (Throwable t) {
+                    logThrottled("[StackedRecents] live tile sync restore failed", t);
+                }
+            }
+        });
+    }
+
+    /** True for the running task's card; false when the Launcher has no such query. */
+    private static boolean isRunningTask(View task) {
+        try {
+            if (mIsRunningTask == null) {
+                mIsRunningTask = sTaskViewClass.getMethod("isRunningTask");
+            }
+            return Boolean.TRUE.equals(mIsRunningTask.invoke(task));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Drop the recorded live pose if it belongs to {@code task}. */
+    private static void clearLivePose(View task) {
+        if (sLivePoseTask == task) {
+            sLivePose = null;
+            sLivePoseTask = null;
         }
     }
 
@@ -1041,6 +1168,26 @@ public final class StackGeometry {
         // TaskView instances are recycled. Refresh task-id publication even when the visual pose
         // is unchanged, otherwise a newly assigned task can inherit no launch-origin mapping.
         publishToLaunch(task, pose[0], pose[1], orientation.axis());
+        // Record the running task's pose for live-tile sync (see hookLiveTile). The
+        // centre is the native rendered centre: laid-out start - scroll + native
+        // translation (view translation minus the previously applied pose part).
+        if (isRunningTask(task)) {
+            float prevPoseTranslation = applied != null
+                    && (int) applied[3] == orientation.axis() ? applied[1] : 0f;
+            float nativePrimaryTranslation = orientation.primaryStart(
+                    task.getTranslationX(), task.getTranslationY()) - prevPoseTranslation;
+            float centrePrimary = orientation.primaryStart(task.getLeft(), task.getTop())
+                    - scroll + nativePrimaryTranslation + primarySize / 2f;
+            boolean axisX = orientation.axis() == StackOrientation.AXIS_X;
+            float centreSecondary = (axisX ? task.getTop() : task.getLeft())
+                    + (axisX ? task.getTranslationY() : task.getTranslationX())
+                    + (axisX ? task.getHeight() : task.getWidth()) / 2f;
+            sLivePose = new float[] {pose[0], pose[1], pose[2],
+                    centrePrimary, centreSecondary, orientation.axis()};
+            sLivePoseTask = task;
+        } else {
+            clearLivePose(task);
+        }
         // Push alpha actively when the pose alpha changed: the MultiValueAlpha hook only
         // runs when the Launcher recomputes its own alpha channels, so without this the
         // view keeps the alpha of wherever the card was when that last happened.
@@ -1065,6 +1212,7 @@ public final class StackGeometry {
     }
 
     private static boolean clearPose(View task) {
+        clearLivePose(task);
         APPLIED.remove(task);
         CardSettle settle = SETTLE.remove(task);
         if (settle != null) settle.reset();
