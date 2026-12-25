@@ -103,4 +103,4 @@ done
 
 - [ArkUI-Project / Launcher3](https://github.com/ArkUI-Project/android_packages_apps_Launcher3)：堆叠卡片的几何算法。
 - [PixelLauncherEnhanced](https://github.com/Mahmud0808/PixelLauncherEnhanced)：卡片回弹抖动抑制和概览操作按钮的实现思路。
-- PixelLauncherTools：设置页配色和 Dock 外观参考。
+- [PixelLauncherTools](https://github.com/leyodr9000/PixelLauncherTools)：设置页配色和 Dock 外观参考。
