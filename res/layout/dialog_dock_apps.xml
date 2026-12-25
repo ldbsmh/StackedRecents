@@ -43,18 +43,12 @@
         android:layout_height="wrap_content"
         android:layout_weight="1">
 
-        <ScrollView
-            android:id="@+id/dock_picker_scroll"
+        <ListView
+            android:id="@+id/dock_picker_list"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:padding="4dp">
-
-            <LinearLayout
-                android:id="@+id/dock_picker_list"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical" />
-        </ScrollView>
+            android:divider="@null"
+            android:padding="4dp" />
 
         <TextView
             android:id="@+id/dock_picker_empty"
@@ -62,7 +56,6 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:gravity="center"
-            android:text="@string/dock_picker_no_results"
-            android:visibility="gone" />
+            android:text="@string/dock_picker_loading" />
     </FrameLayout>
 </LinearLayout>

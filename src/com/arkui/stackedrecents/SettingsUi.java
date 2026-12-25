@@ -7,6 +7,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -281,46 +282,45 @@ final class SettingsUi {
         return tv;
     }
 
-    /** An app row in the picker: icon, label, package, and a caller-supplied checkbox. */
-    static View appRow(Context ctx, android.graphics.drawable.Drawable icon, String label,
-            String packageName, final android.widget.CheckBox box) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(ctx, 18), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10));
+    /** Reusable row for the Dock picker. The adapter supplies the current app. */
+    static final class AppRow extends LinearLayout {
+        final ImageView icon;
+        final TextView label;
+        final TextView packageName;
+        final CheckBox box;
+        volatile String boundPackage; // A queued icon request must skip recycled rows.
 
-        ImageView iv = new ImageView(ctx);
-        iv.setImageDrawable(icon);
-        int iconSize = dp(ctx, 36);
-        row.addView(iv, new LinearLayout.LayoutParams(iconSize, iconSize));
+        AppRow(Context ctx) {
+            super(ctx);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(dp(ctx, 18), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10));
 
-        LinearLayout textColumn = new LinearLayout(ctx);
-        textColumn.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams tclp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tclp.leftMargin = dp(ctx, 14);
-        textColumn.setLayoutParams(tclp);
+            icon = new ImageView(ctx);
+            int iconSize = dp(ctx, 36);
+            addView(icon, new LayoutParams(iconSize, iconSize));
 
-        TextView labelView = new TextView(ctx);
-        labelView.setText(label);
-        labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        labelView.setTextColor(text(ctx));
-        textColumn.addView(labelView);
+            LinearLayout textColumn = new LinearLayout(ctx);
+            textColumn.setOrientation(VERTICAL);
+            LayoutParams lp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+            lp.leftMargin = dp(ctx, 14);
+            addView(textColumn, lp);
 
-        TextView pkgView = new TextView(ctx);
-        pkgView.setText(packageName);
-        pkgView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        pkgView.setTextColor(textSecondary(ctx));
-        textColumn.addView(pkgView);
-        row.addView(textColumn);
+            label = new TextView(ctx);
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+            label.setTextColor(text(ctx));
+            textColumn.addView(label);
 
-        row.addView(box, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            packageName = new TextView(ctx);
+            packageName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            packageName.setTextColor(textSecondary(ctx));
+            textColumn.addView(packageName);
 
-        row.setClickable(true);
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { box.setChecked(!box.isChecked()); }
-        });
-        return row;
+            box = new CheckBox(ctx);
+            addView(box, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { box.toggle(); }
+            });
+        }
     }
 }

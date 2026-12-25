@@ -16,29 +16,21 @@ package com.arkui.stackedrecents;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.SearchView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 
 public class OverviewSettingsActivity extends Activity {
     /** Default dock apps, same set RecentsDock uses when the list is empty. */
@@ -51,6 +43,13 @@ public class OverviewSettingsActivity extends Activity {
     };
 
     private LinearLayout mContent;
+    private AlertDialog mDockPicker;
+
+    @Override
+    protected void onDestroy() {
+        if (mDockPicker != null) mDockPicker.dismiss();
+        super.onDestroy();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -258,91 +257,48 @@ public class OverviewSettingsActivity extends Activity {
 
     /** App picker dialog: every launchable app with a checkbox; OK writes the chosen list. */
     private void showDockAppPicker() {
+        if (mDockPicker != null && mDockPicker.isShowing()) return;
         final Context ctx = this;
-        final PackageManager pm = getPackageManager();
-        final List<AppEntry> entries = loadLaunchableApps(pm);
-        final List<String> allNames = new ArrayList<>();
-        for (AppEntry e : entries) allNames.add(e.packageName);
-
-        final Set<String> chosen = new LinkedHashSet<>(ModuleSettings.dockApps(ctx));
-        if (chosen.isEmpty()) Collections.addAll(chosen, DEFAULT_DOCK_APPS);
-        // Filter before searching: unavailable apps free slots, hidden search results do not.
-        chosen.retainAll(allNames);
-
-        // Selected apps are pinned to the top of the list, in the order they were chosen.
-        final List<String> ordered = ModuleSettings.orderWithSelectedFirst(allNames,
-                new ArrayList<>(chosen));
-
         AlertDialog.Builder dialog = new AlertDialog.Builder(ctx);
         View picker = LayoutInflater.from(dialog.getContext()).inflate(R.layout.dialog_dock_apps, null);
-        LinearLayout list = picker.findViewById(R.id.dock_picker_list);
+        final DockAppAdapter adapter = new DockAppAdapter(picker);
         View results = picker.findViewById(R.id.dock_picker_results);
         results.setBackgroundColor(SettingsUi.background(ctx));
         int screenHeight = ctx.getResources().getDisplayMetrics().heightPixels;
         results.getLayoutParams().height = Math.round(screenHeight * 0.6f);
-        final TextView hint = picker.findViewById(R.id.dock_picker_count);
-        hint.setText(getString(R.string.dock_picker_limit, chosen.size(),
-                ModuleSettings.MAX_DOCK_APPS));
+        setupDockSearch(picker, adapter);
 
-        for (int oi = 0; oi < ordered.size(); oi++) {
-            final AppEntry entry = entryFor(entries, ordered.get(oi));
-            if (entry == null) continue;
-            final CheckBox box = new CheckBox(ctx);
-            box.setChecked(chosen.contains(entry.packageName));
-            box.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-                @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
-                    if (checked) {
-                        if (chosen.contains(entry.packageName)) return;
-                        if (chosen.size() >= ModuleSettings.MAX_DOCK_APPS) {
-                            // Cap reached: undo the tick and tell the user why.
-                            b.setChecked(false);
-                            Toast.makeText(ctx, getString(R.string.dock_picker_limit,
-                                    chosen.size(), ModuleSettings.MAX_DOCK_APPS),
-                                    Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        chosen.add(entry.packageName);
-                    } else {
-                        chosen.remove(entry.packageName);
-                    }
-                    hint.setText(getString(R.string.dock_picker_limit, chosen.size(),
-                            ModuleSettings.MAX_DOCK_APPS));
-                }
-            });
-            View row = SettingsUi.appRow(ctx, entry.icon, entry.label, entry.packageName, box);
-            row.setTag((entry.label + "\n" + entry.packageName).toLowerCase(Locale.ROOT));
-            list.addView(row);
-        }
-        setupDockSearch(picker, list);
-
-        dialog.setView(picker)
+        mDockPicker = dialog.setView(picker)
                 .setPositiveButton(R.string.dock_picker_confirm,
-                        new android.content.DialogInterface.OnClickListener() {
-                            @Override public void onClick(android.content.DialogInterface d, int which) {
-                                ModuleSettings.setDockApps(ctx, new ArrayList<String>(chosen));
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int which) {
+                                ModuleSettings.setDockApps(ctx, adapter.selection());
                                 LauncherSettings.invalidate();
                                 rebuild();
                             }
                         })
                 .setNegativeButton(R.string.dock_picker_cancel, null)
                 .setNeutralButton(R.string.dock_picker_reset,
-                        new android.content.DialogInterface.OnClickListener() {
-                            @Override public void onClick(android.content.DialogInterface d, int which) {
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int which) {
                                 ModuleSettings.setDockApps(ctx, new ArrayList<String>());
                                 LauncherSettings.invalidate();
                                 rebuild();
                             }
                         })
+                .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override public void onDismiss(DialogInterface d) {
+                        adapter.close();
+                        if (mDockPicker == d) mDockPicker = null;
+                    }
+                })
                 .show();
+        adapter.load(mDockPicker, DEFAULT_DOCK_APPS);
     }
 
-    private static void setupDockSearch(View picker, LinearLayout list) {
+    private static void setupDockSearch(View picker, DockAppAdapter adapter) {
         SearchView search = picker.findViewById(R.id.dock_picker_search);
         View title = picker.findViewById(R.id.dock_picker_title);
-        ScrollView scroll = picker.findViewById(R.id.dock_picker_scroll);
-        TextView empty = picker.findViewById(R.id.dock_picker_empty);
-        empty.setTextColor(SettingsUi.textSecondary(picker.getContext()));
-        if (list.getChildCount() == 0) empty.setVisibility(View.VISIBLE);
 
         search.setOnSearchClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { title.setVisibility(View.GONE); }
@@ -357,76 +313,13 @@ public class OverviewSettingsActivity extends Activity {
             @Override public boolean onQueryTextSubmit(String query) { return false; }
 
             @Override public boolean onQueryTextChange(String text) {
-                String query = text.trim().toLowerCase(Locale.ROOT);
-                boolean any = false;
-                for (int i = 0; i < list.getChildCount(); i++) {
-                    View row = list.getChildAt(i);
-                    boolean match = ((String) row.getTag()).contains(query);
-                    row.setVisibility(match ? View.VISIBLE : View.GONE);
-                    any |= match;
-                }
-                empty.setVisibility(any ? View.GONE : View.VISIBLE);
-                scroll.scrollTo(0, 0);
+                adapter.filter(text);
                 return true;
             }
         });
     }
 
-    private static AppEntry entryFor(List<AppEntry> entries, String packageName) {
-        for (AppEntry e : entries) {
-            if (e.packageName.equals(packageName)) return e;
-        }
-        return null;
-    }
-
-    private static final class AppEntry {
-        final String packageName;
-        final String label;
-        final android.graphics.drawable.Drawable icon;
-
-        AppEntry(String packageName, String label, android.graphics.drawable.Drawable icon) {
-            this.packageName = packageName;
-            this.label = label;
-            this.icon = icon;
-        }
-    }
-
-    private List<AppEntry> loadLaunchableApps(PackageManager pm) {
-        List<AppEntry> out = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
-        try {
-            List<ResolveInfo> activities = pm.queryIntentActivities(launcherIntent(), 0);
-            for (ResolveInfo info : activities) {
-                if (info.activityInfo == null) continue;
-                String pkg = info.activityInfo.packageName;
-                if (!seen.add(pkg)) continue;
-                CharSequence label = info.loadLabel(pm);
-                out.add(new AppEntry(pkg, label == null ? pkg : label.toString(),
-                        info.loadIcon(pm)));
-            }
-        } catch (Throwable ignored) {
-        }
-        if (out.isEmpty()) {
-            // Fallback: installed apps without launcher activities (rare on Pixel).
-            try {
-                for (ApplicationInfo info : pm.getInstalledApplications(0)) {
-                    if (!seen.add(info.packageName)) continue;
-                    CharSequence label = pm.getApplicationLabel(info);
-                    out.add(new AppEntry(info.packageName, label == null ? info.packageName : label.toString(),
-                            pm.getApplicationIcon(info)));
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        Collections.sort(out, new java.util.Comparator<AppEntry>() {
-            @Override public int compare(AppEntry a, AppEntry b) {
-                return a.label.compareToIgnoreCase(b.label);
-            }
-        });
-        return out;
-    }
-
-    private static Intent launcherIntent() {
+    static Intent launcherIntent() {
         return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
     }
 
