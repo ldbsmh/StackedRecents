@@ -169,10 +169,9 @@ if (!flinging && Math.abs(positionJump) > pageSize * 0.5f) {
 |---|---|
 | `RecentsView.updateStackedTaskTransforms()` | `StackGeometry.update()`，挂在 `updateCurveProperties()` 之后 |
 | `RecentsView.updateStackedTaskTransform()` | `StackPose.compute()`（纯函数） |
-| `TaskView.setStackTransform(s, tx, a)` + 字段 | `WeakHashMap<TaskView, float[]> POSE` |
+| `TaskView.setStackTransform(s, tx)` + 字段 | `WeakHashMap<TaskView, float[]> POSE`（无 alpha，卡片保持原生透明度） |
 | `applyScale(): ... * stackScale` | `applyScale` 的 AFTER 钩子：`scaleX *= pose.scale` |
 | `applyTranslationX(): ... + stackTranslation` | `applyTranslationX` 的 AFTER 钩子：`translationX += pose.tx` |
-| `MultiValueAlpha` 的 `Alpha.Stack` 通道 | `MultiValueAlpha.apply` 的 AFTER 钩子：`alpha *= pose.alpha` |
 | `getChildDrawingOrder()` 覆写 | 框架 `ViewGroup.getChildDrawingOrder` 钩子 + 接收者类型过滤 |
 | `isTaskViewVisible()` 的 `[-1, 3]` | 同名方法 BEFORE 钩子，放宽为 `distance >= -1` |
 | `DesktopAnimationSettings` 的 stack_* 参数 | `Settings.System` 的 3 个键 |
@@ -190,8 +189,7 @@ if (!flinging && Math.abs(positionJump) > pageSize * 0.5f) {
 | `RecentsView` | `isTaskViewVisible` | before | 放宽缩略图加载窗口 |
 | `TaskView` | `applyScale` | after | 合成缩放 |
 | `TaskView` | `applyTranslationX` | after | 合成位移 |
-| `TaskView` | `dispatchTouchEvent` | before | 全透明卡片不吞触摸 |
-| `MultiValueAlpha` | `apply` | after | 合成透明度 |
+| `ViewGroup` | `dispatchTouchEvent` | before | 跟踪概览指针按下（heal 时序保护） |
 | `ViewGroup` | `getChildDrawingOrder` | before | 反转绘制/触摸顺序 |
 | `TaskViewSimulator` | `onBuildTargetParams` | before | 启动动画从卡片位姿起飞 |
 
@@ -218,7 +216,7 @@ amount = (1 - fullscreen) * (1 - grid) * (1 - modal)
 
 ### 一个容易踩的坑：绝对赋值
 
-Pixel 的 `applyScale()` / `applyTranslationX()` / `MultiValueAlpha.apply()` 都是
+Pixel 的 `applyScale()` / `applyTranslationX()` 都是
 **绝对赋值**（`scaleX = ...`，不是 `+=`），每次调用都重置到基准值。所以 AFTER 钩子里
 直接乘/加一次即可，不会累积，也**不需要**先反算上一次的应用量——加了反算反而会把
 缩放抵消掉，表现为卡片并排不重叠。

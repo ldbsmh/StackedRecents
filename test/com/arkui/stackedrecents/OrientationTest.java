@@ -84,7 +84,6 @@ public final class OrientationTest {
         float[] narrow = StackPose.compute(420f, 0, 420f, 1f, 1f, 0.28f, 0.025f, 420f * 1.27f);
         near("size-independent scale", narrow[0], wide[0]);
         near("size-independent normalized translation", narrow[1] / 420f, wide[1] / 900f);
-        near("size-independent alpha", narrow[2], wide[2]);
 
         System.out.printf("%n%d checks, %d failures%n", checks, failures);
         if (failures > 0) System.exit(1);

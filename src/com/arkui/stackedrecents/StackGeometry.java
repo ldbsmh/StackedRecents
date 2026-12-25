@@ -11,11 +11,13 @@
  *   -------------------------------------------  ------------------------------------------
  *   RecentsView.updateStackedTaskTransforms()    update()          (after updateCurveProperties)
  *   RecentsView.updateStackedTaskTransform()     StackPose.compute()
- *   TaskView.setStackTransform(s, tx, a)         POSE map keyed by TaskView
+ *   TaskView.setStackTransform(s, tx)            POSE map keyed by TaskView
  *   applyScale(): ... * stackScale               after applyScale():   scaleX *= pose.scale
  *   applyTranslationX/Y(): ... + stackTranslation  after the primary-axis apply method
- *   Alpha.Stack channel in MultiValueAlpha       after MultiValueAlpha.apply(): alpha *= pose.alpha
  *   getChildDrawingOrder() override              ViewGroup.getChildDrawingOrder() hook
+ *
+ * No alpha composition: cards keep the Launcher's native alpha (the reference
+ * geometry's fade is deliberately not ported).
  *
  * The pose geometry itself (StackPose) follows the screen-distance model of
  * AOSPStackingRecent; the composition machinery above is unchanged from the ArkUI port.
@@ -53,7 +55,7 @@ public final class StackGeometry {
     public static final String KEY_HAPTIC_FEEDBACK = "launcher_stack_swipe_vibration";
     /** Default for KEY_HAPTIC_FEEDBACK: off. */
     public static final int HAPTIC_FEEDBACK_DEFAULT = 0;
-    /** Per-TaskView pose: {scale, primaryTranslation, alpha, axisCode}. */
+    /** Per-TaskView pose: {scale, primaryTranslation, axisCode}. */
     private static final Map<View, float[]> POSE = new WeakHashMap<>();
     /** Pose last pushed into the view, so an unchanged frame skips the reflective re-apply. */
     private static final Map<View, float[]> APPLIED = new WeakHashMap<>();
@@ -86,9 +88,21 @@ public final class StackGeometry {
     private static final Map<View, Runnable> HEAL_FRAMES = new WeakHashMap<>();
     private static final Map<View, Boolean> HEALED = new WeakHashMap<>();
     private static final Map<View, Integer> HEAL_ATTEMPTS = new WeakHashMap<>();
-    private static final long HEAL_DELAY_MS = 600L;
-    private static final long HEAL_RETRY_MS = 300L;
-    private static final int HEAL_MAX_ATTEMPTS = 10;
+    /** Pointer currently down on the RecentsView (scrub hold / card drag). */
+    private static final Map<View, Boolean> HEAL_TOUCHING = new WeakHashMap<>();
+    /*
+     * Heal timing: maybeScheduleHeal() only arms once amount >= 0.999, i.e. the
+     * entry animation has already settled (fullscreenProgress/grid/modal back to
+     * 0) - that frame is the earliest safe switch point, so no fixed delay is
+     * needed on top. Two animation frames of grace let the settled frame draw
+     * (and let a scrub that merely passes through amount == 1 drop it again, or
+     * register its pointer-down) before live-tile mode ends; the native
+     * switchToScreenshot() itself defers its callback until after that frame is
+     * drawn. Retries run per animation frame; the budget covers ~3 s of amount
+     * unsettledness at 60 Hz, while touch waits never consume it.
+     */
+    private static final int HEAL_DELAY_FRAMES = 2;
+    private static final int HEAL_MAX_ATTEMPTS = 180;
     private static Method mIsRunningTask;
 
     private static float sSpacing = 0.28f;
@@ -145,8 +159,6 @@ public final class StackGeometry {
                 new HookInstaller() { public void install() throws Throwable { hookRecentsView(); } });
         firstCoreFailure = installHookGroup("TASK_VIEW", firstCoreFailure,
                 new HookInstaller() { public void install() throws Throwable { hookTaskView(); } });
-        firstCoreFailure = installHookGroup("MULTI_VALUE_ALPHA", firstCoreFailure,
-                new HookInstaller() { public void install() throws Throwable { hookMultiValueAlpha(cl); } });
         firstCoreFailure = installHookGroup("TASK_VISIBILITY", firstCoreFailure,
                 new HookInstaller() { public void install() throws Throwable { hookTaskVisibility(); } });
         firstCoreFailure = installHookGroup("DRAW_ORDER", firstCoreFailure,
@@ -273,6 +285,42 @@ public final class StackGeometry {
                     }
                 });
 
+        // Pointer tracking for the post-entry heal: while a finger is down on the
+        // overview (swipe-up-and-hold scrub, card drag) the heal must not end
+        // live-tile mode under it. ViewGroup.dispatchTouchEvent is hooked because
+        // RecentsView may not declare its own; the instance filter keeps it to
+        // overview touches. Optional: without it the amount gate still applies.
+        try {
+            HookTransactions.hookAllMethods(ViewGroup.class, "dispatchTouchEvent",
+                    new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            if (sRecentsViewClass == null
+                                    || !sRecentsViewClass.isInstance(p.thisObject)) return;
+                            MotionEvent event = (MotionEvent) p.args[0];
+                            View recents = (View) p.thisObject;
+                            switch (event.getActionMasked()) {
+                                case MotionEvent.ACTION_DOWN:
+                                case MotionEvent.ACTION_POINTER_DOWN:
+                                    HEAL_TOUCHING.put(recents, Boolean.TRUE);
+                                    break;
+                                case MotionEvent.ACTION_UP:
+                                case MotionEvent.ACTION_CANCEL:
+                                    HEAL_TOUCHING.remove(recents);
+                                    break;
+                                case MotionEvent.ACTION_POINTER_UP:
+                                    if (event.getPointerCount() <= 1) {
+                                        HEAL_TOUCHING.remove(recents);
+                                    }
+                                    break;
+                                default:
+                                    break;
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            XposedBridge.log("[StackedRecents] heal touch tracking skipped: " + t);
+        }
+
         // Dismissing a card removes its TaskView and reflows the rest in place
         // (RecentsDismissUtils: removeViewInLayout -> updateScrollSynchronously -> setCurrentPage).
         // That is a real layout change, not jitter, so the settle absorber has to stay out of its
@@ -330,13 +378,6 @@ public final class StackGeometry {
         hookPrimaryTranslation("applyTranslationX", StackOrientation.AXIS_X);
         hookPrimaryTranslation("applyTranslationY", StackOrientation.AXIS_Y);
 
-        HookTransactions.findAndHookMethod(sTaskViewClass, "dispatchTouchEvent", MotionEvent.class,
-                new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        float[] pose = POSE.get(p.thisObject);
-                        if (pose != null && pose[2] <= 0f) p.setResult(false);
-                    }
-                });
     }
 
     private static void hookPrimaryTranslation(String methodName, int axis) throws Throwable {
@@ -346,7 +387,7 @@ public final class StackGeometry {
                 float[] pose = POSE.get(v);
                 float nativeX = v.getTranslationX();
                 float nativeY = v.getTranslationY();
-                boolean composed = pose != null && (int) pose[3] == axis;
+                boolean composed = pose != null && (int) pose[2] == axis;
                 if (composed) {
                     if (axis == StackOrientation.AXIS_X) {
                         v.setTranslationX(nativeX + pose[1]);
@@ -354,26 +395,6 @@ public final class StackGeometry {
                         v.setTranslationY(nativeY + pose[1]);
                     }
                 }
-            }
-        });
-    }
-
-    // ------------------------------------------------------- alpha composition
-
-    /**
-     * MultiValueAlpha.apply() ends in View.setAlpha(), which assigns absolutely. Multiplying after
-     * that call lands the factor exactly once; pre-multiplying would be overwritten by the write.
-     */
-    private static void hookMultiValueAlpha(ClassLoader cl) throws Throwable {
-        Class<?> mva = XposedHelpers.findClass("com.android.launcher3.util.MultiValueAlpha", cl);
-        HookTransactions.findAndHookMethod(mva, "apply", float.class, new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam p) {
-                Object target = XposedHelpers.getObjectField(p.thisObject, "mTarget");
-                if (!(target instanceof View)) return;
-                View v = (View) target;
-                float nativeAlpha = v.getAlpha();
-                float[] pose = POSE.get(target);
-                if (pose != null && pose[2] < 1f) v.setAlpha(nativeAlpha * pose[2]);
             }
         });
     }
@@ -730,10 +751,15 @@ public final class StackGeometry {
     /**
      * Schedule the one-shot heal for this overview session. Called from every
      * update(); the decision function gates it to "entry settled + running card
-     * present + not healed yet". The delay keeps it clear of the entry animation
-     * and of a swipe-up-and-hold scrub: if the amount has dropped again when the
-     * runnable fires, it retries within a bounded budget instead of switching
-     * mid-gesture.
+     * present + not healed yet". Arming only happens at amount >= 0.999, i.e.
+     * after the entry animation has settled, so the heal runs HEAL_DELAY_FRAMES
+     * animation frames later instead of after a fixed delay - perceived latency
+     * is entry-end plus a frame or two. A swipe-up-and-hold scrub is protected
+     * two ways: its amount stays below the settled threshold while the gesture
+     * is still driving fullscreenProgress, and once settled, a pointer still
+     * down on the overview defers the switch until release (runHeal re-checks
+     * both every frame), so live-tile mode never ends under the user's finger
+     * or mid quick-switch.
      */
     private static void maybeScheduleHeal(final View recents, ViewGroup group,
             boolean active, float amount) {
@@ -744,22 +770,32 @@ public final class StackGeometry {
             // inactive update() happens to run on the way out.
             HEALED.remove(recents);
             HEAL_ATTEMPTS.remove(recents);
+            HEAL_TOUCHING.remove(recents);
             Runnable pending = HEAL_FRAMES.remove(recents);
             if (pending != null) recents.removeCallbacks(pending);
             return;
         }
         if (HEAL_FRAMES.containsKey(recents)) return;
         int decision = StackPose.healDecision(true, amount, runningTaskView(group) != null,
-                HEALED.containsKey(recents), 0, HEAL_MAX_ATTEMPTS);
+                HEALED.containsKey(recents), false, 0, HEAL_MAX_ATTEMPTS);
         if (decision != StackPose.HEAL_NOW) return;
+        scheduleHealFrame(recents, HEAL_DELAY_FRAMES);
+    }
+
+    /** Post the heal check {@code frames} animation frames out (at least one). */
+    private static void scheduleHealFrame(final View recents, final int frames) {
         Runnable heal = new Runnable() {
             @Override public void run() {
                 HEAL_FRAMES.remove(recents);
-                runHeal(recents);
+                if (frames > 1) {
+                    scheduleHealFrame(recents, frames - 1);
+                } else {
+                    runHeal(recents);
+                }
             }
         };
         HEAL_FRAMES.put(recents, heal);
-        recents.postDelayed(heal, HEAL_DELAY_MS);
+        recents.postOnAnimation(heal);
     }
 
     private static void runHeal(final View recents) {
@@ -774,18 +810,14 @@ public final class StackGeometry {
         Integer prevAttempts = HEAL_ATTEMPTS.get(recents);
         int attempts = prevAttempts == null ? 0 : prevAttempts.intValue();
         View running = runningTaskView(group);
+        boolean touching = isTouchingOverview(recents);
         int decision = StackPose.healDecision(sStackActive, amount, running != null,
-                HEALED.containsKey(recents), attempts, HEAL_MAX_ATTEMPTS);
+                HEALED.containsKey(recents), touching, attempts, HEAL_MAX_ATTEMPTS);
         if (decision == StackPose.HEAL_RETRY) {
-            HEAL_ATTEMPTS.put(recents, attempts + 1);
-            Runnable retry = new Runnable() {
-                @Override public void run() {
-                    HEAL_FRAMES.remove(recents);
-                    runHeal(recents);
-                }
-            };
-            HEAL_FRAMES.put(recents, retry);
-            recents.postDelayed(retry, HEAL_RETRY_MS);
+            // Touch waits are free; only amount unsettledness consumes the budget,
+            // so holding a scrub cannot make the heal give up for the session.
+            if (!touching) HEAL_ATTEMPTS.put(recents, attempts + 1);
+            scheduleHealFrame(recents, 1);
             return;
         }
         if (decision != StackPose.HEAL_NOW) {
@@ -804,6 +836,34 @@ public final class StackGeometry {
             switchRunningTaskToScreenshot(recents, group);
         }
     }
+
+    /**
+     * True while a pointer is down on the overview: tracked from dispatchTouchEvent
+     * (hookHealTouchTracking), with PagedView's drag flag as a second signal for
+     * gestures the dispatch hook cannot see. Both are best-effort; if neither is
+     * available the amount gate alone still keeps the heal out of the entry
+     * animation, exactly as the previous fixed-delay version behaved.
+     */
+    private static boolean isTouchingOverview(View recents) {
+        if (HEAL_TOUCHING.containsKey(recents)) return true;
+        try {
+            if (!sDragFieldResolved) {
+                sDragFieldResolved = true;
+                Class<?> c = recents.getClass();
+                while (c != null && fIsBeingDragged == null) {
+                    fIsBeingDragged = XposedHelpers.findFieldIfExists(c, "mIsBeingDragged");
+                    c = c.getSuperclass();
+                }
+            }
+            return fIsBeingDragged != null
+                    && Boolean.TRUE.equals(fIsBeingDragged.get(recents));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static Field fIsBeingDragged;
+    private static boolean sDragFieldResolved;
 
     /** The running task's card, or null when overview was not entered from an app. */
     private static View runningTaskView(ViewGroup group) {
@@ -1165,7 +1225,7 @@ public final class StackGeometry {
 
         boolean axisSwitched = false;
         float[] current = POSE.get(task);
-        if (current != null && (int) current[3] != orientation.axis()) {
+        if (current != null && (int) current[2] != orientation.axis()) {
             /*
              * Axis changed since the last pose. The offset the previous axis wrote is still on the
              * view: applyTranslationX() only rewrites translationX, so a landscape pose would
@@ -1180,23 +1240,22 @@ public final class StackGeometry {
             axisSwitched = true;
         }
         if (current == null) {
-            current = new float[] {1f, 0f, 1f, orientation.axis()};
+            current = new float[] {1f, 0f, orientation.axis()};
             POSE.put(task, current);
         }
         float[] applied = APPLIED.get(task);
         boolean changed = axisSwitched || applied == null
-                || applied[0] != pose[0] || applied[1] != pose[1] || applied[2] != pose[2]
-                || applied[3] != orientation.axis();
+                || applied[0] != pose[0] || applied[1] != pose[1]
+                || applied[2] != orientation.axis();
         current[0] = pose[0];
         current[1] = pose[1];
-        current[2] = pose[2];
-        current[3] = orientation.axis();
+        current[2] = orientation.axis();
         // TaskView instances are recycled. Refresh task-id publication even when the visual pose
         // is unchanged, otherwise a newly assigned task can inherit no launch-origin mapping.
         publishToLaunch(task, pose[0], pose[1], orientation.axis());
         if (!changed) return 0;
 
-        APPLIED.put(task, new float[] {pose[0], pose[1], pose[2], orientation.axis()});
+        APPLIED.put(task, new float[] {pose[0], pose[1], orientation.axis()});
 
         // Re-run the matching native apply method so the pose lands in the current axis.
         XposedHelpers.callMethod(task, "applyScale");

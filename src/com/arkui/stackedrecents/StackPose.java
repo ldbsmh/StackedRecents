@@ -68,13 +68,13 @@ public final class StackPose {
      * @param spacing      stack_spacing, default 0.28 (= reference spacing factor 4.7)
      * @param scaleStep    stack_scale_step, default 0.025
      * @param viewportSize RecentsView extent along the pager axis, px (<= 0 if unknown)
-     * @return {scale, translation, alpha}
+     * @return {scale, translation}; cards keep their native alpha (no pose fade)
      */
     public static float[] compute(float primarySize, int pageSpacing, float offset,
             float direction, float amount, float spacing, float scaleStep, float viewportSize) {
         // direction == 0 means "no measurable ordering" (a single card, or neighbours not laid
         // out yet). There is no stack to build, so leave the card exactly where it is.
-        if (direction == 0f || amount == 0f) return new float[] {1f, 0f, 1f};
+        if (direction == 0f || amount == 0f) return new float[] {1f, 0f};
 
         final float stride = Math.max(1f, primarySize + pageSpacing);
         final float viewport = viewportSize > 0f ? viewportSize : stride * 1.21f;
@@ -89,7 +89,6 @@ public final class StackPose {
 
         final float extra;
         final float scale;
-        final float alpha;
         if (distance < 0f) {
             // Stacking side: blend the natural centre distance onto a per-rank peek target.
             // Rank is pages from the centre; the reference counts intervening cards with a
@@ -105,12 +104,12 @@ public final class StackPose {
             final float finalDistance = (float) (distance * hill + stackTarget * (1.0 - hill));
             extra = finalDistance - distance;
 
-            // Reference: shrink up to 20% and fade up to 20% over 2.5 viewport widths.
+            // Reference shrinks up to 20% over 2.5 viewport widths (its matching
+            // fade is deliberately not ported: cards stay at native alpha).
             // stack_scale_step 0.025 maps onto that 20% (8 * 0.025).
             final float progress = Math.min(1f, absDistance / (viewport * 2.5f));
             final float shrink = Math.min(0.35f, 8f * scaleStep);
             scale = 1f - shrink * progress;
-            alpha = 1f - 0.20f * progress;
         } else {
             // Pull-in side: capped pull toward the centre, saturating at 0.8 viewport widths
             // of distance, so the neighbouring card overlaps the front card's edge instead of
@@ -120,21 +119,20 @@ public final class StackPose {
             final float decay = Math.min(1f, absDistance / (viewport * 0.8f));
             extra = -peekRightMax * decay;
 
-            // Reference: grow up to 4% and fade 2% over 1.5 viewport widths.
+            // Reference grows up to 4% over 1.5 viewport widths (its 2% fade is
+            // likewise not ported).
             // stack_scale_step 0.025 maps onto that 4% (1.6 * 0.025).
             final float progress = Math.min(1f, absDistance / (viewport * 1.5f));
             final float grow = Math.min(0.08f, 1.6f * scaleStep);
             scale = 1f + grow * progress;
-            alpha = 1f - 0.02f * progress;
         }
 
         // Both branches pass through extra == 0 / scale == 1 at the centre, so a card
-        // crossing the middle never jumps; amount fades the whole effect for the
-        // fullscreen / grid / modal transitions.
+        // crossing the middle never jumps; amount scales the whole effect down for
+        // the fullscreen / grid / modal transitions.
         return new float[] {
                 clamp(1f + (scale - 1f) * amount, MIN_SCALE, MAX_SCALE),
                 extra * amount,
-                clamp(1f + (alpha - 1f) * amount, 0f, 1f),
         };
     }
 
@@ -161,15 +159,21 @@ public final class StackPose {
 
     /**
      * @param active         stack currently eligible/active in overview
-     * @param amount         stack amount 0..1 (1 = entry animation settled)
+     * @param amount         stack amount 0..1 (1 = entry animation settled:
+     *                       fullscreenProgress/grid/modal all back to 0)
      * @param hasRunningTask a running (live-tile) card is present
      * @param alreadyHealed  heal already ran (or gave up) this overview session
-     * @param attempts       heal retries already spent waiting for the entry to settle
+     * @param touching       a pointer is down on the overview (swipe-up-and-hold
+     *                       scrub / card drag): never end live-tile mode under the
+     *                       user's finger, however settled the amount looks
+     * @param attempts       retries already spent waiting for the amount to settle
+     *                       (touch waits do not consume this budget)
      * @param maxAttempts    retry budget before giving up for this session
      */
     public static int healDecision(boolean active, float amount, boolean hasRunningTask,
-            boolean alreadyHealed, int attempts, int maxAttempts) {
+            boolean alreadyHealed, boolean touching, int attempts, int maxAttempts) {
         if (!active || alreadyHealed || !hasRunningTask) return HEAL_NONE;
+        if (touching) return HEAL_RETRY;
         if (amount >= 0.999f) return HEAL_NOW;
         return attempts < maxAttempts ? HEAL_RETRY : HEAL_GIVE_UP;
     }

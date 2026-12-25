@@ -49,20 +49,22 @@ public final class GeometryTest {
     }
 
     public static void main(String[] args) {
-        System.out.println("distance  scale   alpha      tx  renderedCentre");
+        System.out.println("distance  scale        tx  renderedCentre");
         for (int i = -3; i <= 3; i++) {
             float d = i * STRIDE;
             float[] p = at(d);
-            System.out.printf("%8.0f  %.4f  %.3f  %8.2f  %8.2f%n",
-                    d, p[0], p[2], p[1], renderedCentre(d));
+            System.out.printf("%8.0f  %.4f  %8.2f  %8.2f%n",
+                    d, p[0], p[1], renderedCentre(d));
         }
+        // No pose alpha: compute() returns exactly {scale, translation}, so cards
+        // keep whatever alpha the Launcher assigned natively.
+        ok("pose carries no alpha", at(-STRIDE).length == 2 && at(STRIDE).length == 2);
 
         // 1. The centred card is untouched, and both branches meet there continuously:
         //    a card crossing the middle must not jump.
         float[] centre = at(0f);
         near("centre tx", centre[1], 0f, 1e-6f);
         near("centre scale", centre[0], 1f, 1e-6f);
-        near("centre alpha", centre[2], 1f, 1e-6f);
         ok("continuous left of centre", Math.abs(renderedCentre(-1f)) < 2f);
         ok("continuous right of centre", Math.abs(renderedCentre(1f)) < 2f);
         float prevRendered = renderedCentre(-3000f);
@@ -82,7 +84,6 @@ public final class GeometryTest {
         float exposed = -W / 2f - leftEdge;
         ok("first stacked card exposes a readable sliver", exposed > 90f && exposed < 150f);
         near("first stacked scale", at(-STRIDE)[0], 0.934f, 0.005f);
-        near("first stacked alpha", at(-STRIDE)[2], 0.934f, 0.005f);
 
         // Deeper cards keep stepping left (centres strictly ordered at rest positions)
         // and shrink, but stay bounded near the stack instead of piling onto one point.
@@ -124,7 +125,6 @@ public final class GeometryTest {
             float[] none = StackPose.compute(W, SP, probe, 0f, 1f, 0.28f, 0.025f, VIEW);
             near("direction=0 keeps translation", none[1], 0f, 1e-6f);
             near("direction=0 keeps scale", none[0], 1f, 1e-6f);
-            near("direction=0 keeps alpha", none[2], 1f, 1e-6f);
         }
 
         // 5. amount == 0 is a no-op on both sides; amount scales the effect linearly.
@@ -132,7 +132,6 @@ public final class GeometryTest {
             float[] off = StackPose.compute(W, SP, d + INSET, 1f, 0f, 0.28f, 0.025f, VIEW);
             near("amount=0 scale", off[0], 1f, 1e-6f);
             near("amount=0 tx", off[1], 0f, 1e-6f);
-            near("amount=0 alpha", off[2], 1f, 1e-6f);
             float[] half = StackPose.compute(W, SP, d + INSET, 1f, 0.5f, 0.28f, 0.025f, VIEW);
             near("amount=0.5 halves tx", half[1], at(d)[1] / 2f, 1e-3f);
         }
@@ -173,27 +172,33 @@ public final class GeometryTest {
         // 9. Post-entry heal: switch the running card to a screenshot once the
         //    entry settles, once per overview session, bounded retries.
         ok("heal now when settled with running task",
-                StackPose.healDecision(true, 1f, true, false, 0, 10)
+                StackPose.healDecision(true, 1f, true, false, false, 0, 10)
                         == StackPose.HEAL_NOW);
         ok("heal waits while entry animating",
-                StackPose.healDecision(true, 0.6f, true, false, 0, 10)
+                StackPose.healDecision(true, 0.6f, true, false, false, 0, 10)
                         == StackPose.HEAL_RETRY);
         ok("heal gives up after retry budget",
-                StackPose.healDecision(true, 0.6f, true, false, 10, 10)
+                StackPose.healDecision(true, 0.6f, true, false, false, 10, 10)
                         == StackPose.HEAL_GIVE_UP);
         ok("heal once per session",
-                StackPose.healDecision(true, 1f, true, true, 0, 10)
+                StackPose.healDecision(true, 1f, true, true, false, 0, 10)
                         == StackPose.HEAL_NONE);
         ok("no heal without running task",
-                StackPose.healDecision(true, 1f, false, false, 0, 10)
+                StackPose.healDecision(true, 1f, false, false, false, 0, 10)
                         == StackPose.HEAL_NONE);
         ok("no heal while stack inactive",
-                StackPose.healDecision(false, 1f, true, false, 0, 10)
+                StackPose.healDecision(false, 1f, true, false, false, 0, 10)
                         == StackPose.HEAL_NONE);
+        ok("heal never fires under the finger (scrub hold)",
+                StackPose.healDecision(true, 1f, true, false, true, 0, 10)
+                        == StackPose.HEAL_RETRY);
+        ok("touch wait does not consume the retry budget",
+                StackPose.healDecision(true, 1f, true, false, true, 10, 10)
+                        == StackPose.HEAL_RETRY);
         ok("heal threshold is settled-only",
-                StackPose.healDecision(true, 0.998f, true, false, 0, 10)
+                StackPose.healDecision(true, 0.998f, true, false, false, 0, 10)
                         == StackPose.HEAL_RETRY
-                        && StackPose.healDecision(true, 0.999f, true, false, 0, 10)
+                        && StackPose.healDecision(true, 0.999f, true, false, false, 0, 10)
                                 == StackPose.HEAL_NOW);
 
         System.out.printf("%n%d checks, %d failures%n", checks, failures);
