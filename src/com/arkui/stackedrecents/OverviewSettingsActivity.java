@@ -22,14 +22,14 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
+import android.widget.SearchView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 public class OverviewSettingsActivity extends Activity {
@@ -240,9 +241,13 @@ public class OverviewSettingsActivity extends Activity {
         group.addView(SettingsUi.divider(ctx));
 
         List<String> apps = ModuleSettings.dockApps(ctx);
+        int selectedCount = 0;
+        for (String pkg : apps) {
+            if (isLaunchable(getPackageManager(), pkg)) selectedCount++;
+        }
         String sub = apps.isEmpty()
                 ? getString(R.string.dock_apps_empty)
-                : getString(R.string.dock_apps_sub, apps.size());
+                : getString(R.string.dock_apps_sub, selectedCount);
         group.addView(SettingsUi.actionRow(ctx, getString(R.string.dock_apps_title), sub,
                 ">", new View.OnClickListener() {
                     @Override public void onClick(View v) { showDockAppPicker(); }
@@ -256,32 +261,28 @@ public class OverviewSettingsActivity extends Activity {
         final Context ctx = this;
         final PackageManager pm = getPackageManager();
         final List<AppEntry> entries = loadLaunchableApps(pm);
-        final Set<String> chosen = new LinkedHashSet<>(ModuleSettings.dockApps(ctx));
-        // When nothing is stored the default set is what the dock shows; start the checkboxes
-        // from that so the dialog reflects the real dock.
-        if (chosen.isEmpty()) {
-            for (String pkg : DEFAULT_DOCK_APPS) {
-                if (isInstalled(pm, pkg)) chosen.add(pkg);
-            }
-        }
-
-        // Selected apps are pinned to the top of the list, in the order they were chosen.
-        final List<String> chosenOrder = new ArrayList<>(chosen);
         final List<String> allNames = new ArrayList<>();
         for (AppEntry e : entries) allNames.add(e.packageName);
-        final List<String> ordered = ModuleSettings.orderWithSelectedFirst(allNames, chosenOrder);
 
-        LinearLayout list = new LinearLayout(ctx);
-        list.setOrientation(LinearLayout.VERTICAL);
+        final Set<String> chosen = new LinkedHashSet<>(ModuleSettings.dockApps(ctx));
+        if (chosen.isEmpty()) Collections.addAll(chosen, DEFAULT_DOCK_APPS);
+        // Filter before searching: unavailable apps free slots, hidden search results do not.
+        chosen.retainAll(allNames);
 
-        final TextView hint = new TextView(ctx);
-        hint.setTextColor(SettingsUi.textSecondary(ctx));
-        hint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
-        hint.setPadding(SettingsUi.dp(ctx, 6), SettingsUi.dp(ctx, 2),
-                SettingsUi.dp(ctx, 6), SettingsUi.dp(ctx, 6));
+        // Selected apps are pinned to the top of the list, in the order they were chosen.
+        final List<String> ordered = ModuleSettings.orderWithSelectedFirst(allNames,
+                new ArrayList<>(chosen));
+
+        AlertDialog.Builder dialog = new AlertDialog.Builder(ctx);
+        View picker = LayoutInflater.from(dialog.getContext()).inflate(R.layout.dialog_dock_apps, null);
+        LinearLayout list = picker.findViewById(R.id.dock_picker_list);
+        View results = picker.findViewById(R.id.dock_picker_results);
+        results.setBackgroundColor(SettingsUi.background(ctx));
+        int screenHeight = ctx.getResources().getDisplayMetrics().heightPixels;
+        results.getLayoutParams().height = Math.round(screenHeight * 0.6f);
+        final TextView hint = picker.findViewById(R.id.dock_picker_count);
         hint.setText(getString(R.string.dock_picker_limit, chosen.size(),
                 ModuleSettings.MAX_DOCK_APPS));
-        list.addView(hint);
 
         for (int oi = 0; oi < ordered.size(); oi++) {
             final AppEntry entry = entryFor(entries, ordered.get(oi));
@@ -308,24 +309,13 @@ public class OverviewSettingsActivity extends Activity {
                             ModuleSettings.MAX_DOCK_APPS));
                 }
             });
-            list.addView(SettingsUi.appRow(ctx, entry.icon, entry.label,
-                    entry.packageName, box));
+            View row = SettingsUi.appRow(ctx, entry.icon, entry.label, entry.packageName, box);
+            row.setTag((entry.label + "\n" + entry.packageName).toLowerCase(Locale.ROOT));
+            list.addView(row);
         }
+        setupDockSearch(picker, list);
 
-        ScrollView scroll = new ScrollView(ctx);
-        scroll.addView(list);
-        scroll.setBackgroundColor(SettingsUi.background(ctx));
-        scroll.setPadding(SettingsUi.dp(ctx, 4), SettingsUi.dp(ctx, 4),
-                SettingsUi.dp(ctx, 4), SettingsUi.dp(ctx, 4));
-        // AlertDialog shrinks a view to a few rows; give the list most of the screen height.
-        int screenHeight = ctx.getResources().getDisplayMetrics().heightPixels;
-        scroll.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Math.round(screenHeight * 0.6f)));
-
-        new AlertDialog.Builder(ctx)
-                .setTitle(R.string.dock_picker_title)
-                .setView(scroll)
+        dialog.setView(picker)
                 .setPositiveButton(R.string.dock_picker_confirm,
                         new android.content.DialogInterface.OnClickListener() {
                             @Override public void onClick(android.content.DialogInterface d, int which) {
@@ -344,6 +334,42 @@ public class OverviewSettingsActivity extends Activity {
                             }
                         })
                 .show();
+    }
+
+    private static void setupDockSearch(View picker, LinearLayout list) {
+        SearchView search = picker.findViewById(R.id.dock_picker_search);
+        View title = picker.findViewById(R.id.dock_picker_title);
+        ScrollView scroll = picker.findViewById(R.id.dock_picker_scroll);
+        TextView empty = picker.findViewById(R.id.dock_picker_empty);
+        empty.setTextColor(SettingsUi.textSecondary(picker.getContext()));
+        if (list.getChildCount() == 0) empty.setVisibility(View.VISIBLE);
+
+        search.setOnSearchClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { title.setVisibility(View.GONE); }
+        });
+        search.setOnCloseListener(new SearchView.OnCloseListener() {
+            @Override public boolean onClose() {
+                title.setVisibility(View.VISIBLE);
+                return false;
+            }
+        });
+        search.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
+            @Override public boolean onQueryTextSubmit(String query) { return false; }
+
+            @Override public boolean onQueryTextChange(String text) {
+                String query = text.trim().toLowerCase(Locale.ROOT);
+                boolean any = false;
+                for (int i = 0; i < list.getChildCount(); i++) {
+                    View row = list.getChildAt(i);
+                    boolean match = ((String) row.getTag()).contains(query);
+                    row.setVisibility(match ? View.VISIBLE : View.GONE);
+                    any |= match;
+                }
+                empty.setVisibility(any ? View.GONE : View.VISIBLE);
+                scroll.scrollTo(0, 0);
+                return true;
+            }
+        });
     }
 
     private static AppEntry entryFor(List<AppEntry> entries, String packageName) {
@@ -369,9 +395,7 @@ public class OverviewSettingsActivity extends Activity {
         List<AppEntry> out = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         try {
-            Intent intent = new Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER);
-            List<ResolveInfo> activities = pm.queryIntentActivities(intent, 0);
+            List<ResolveInfo> activities = pm.queryIntentActivities(launcherIntent(), 0);
             for (ResolveInfo info : activities) {
                 if (info.activityInfo == null) continue;
                 String pkg = info.activityInfo.packageName;
@@ -402,11 +426,14 @@ public class OverviewSettingsActivity extends Activity {
         return out;
     }
 
-    private static boolean isInstalled(PackageManager pm, String pkg) {
+    private static Intent launcherIntent() {
+        return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+    }
+
+    private static boolean isLaunchable(PackageManager pm, String pkg) {
         try {
-            pm.getApplicationInfo(pkg, 0);
-            return true;
-        } catch (Throwable t) {
+            return pm.resolveActivity(launcherIntent().setPackage(pkg), 0) != null;
+        } catch (RuntimeException ignored) {
             return false;
         }
     }
