@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Keep the cards separated so the alpha mask also works as a themed icon. -->
+    <path android:fillColor="#819FFF"
+        android:pathData="M36,38 H32 A5,5 0,0 0,27 43 V62 A5,5 0,0 0,32 67 H36 Q34.5,65 34.5,63 V42 Q34.5,40 36,38 Z" />
+    <path android:fillColor="#60E2ED"
+        android:pathData="M47,34 H42.5 A5.5,5.5 0,0 0,37 39.5 V61.5 A5.5,5.5 0,0 0,42.5 67 H47 Q45.5,65 45.5,63 V38 Q45.5,36 47,34 Z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M55,30 H71 A7,7 0,0 1,78 37 V60 A7,7 0,0 1,71 67 H55 A7,7 0,0 1,48 60 V37 A7,7 0,0 1,55 30 Z" />
+    <path android:fillColor="#F0F7FF" android:fillType="evenOdd"
+        android:pathData="M39.5,71 H68.5 A3.5,3.5 0,0 1,68.5 78 H39.5 A3.5,3.5 0,0 1,39.5 71 Z
+            M41.5,74.5 a2,2 0,1 0,4 0 a2,2 0,1 0,-4 0 Z
+            M48.5,74.5 a2,2 0,1 0,4 0 a2,2 0,1 0,-4 0 Z
+            M55.5,74.5 a2,2 0,1 0,4 0 a2,2 0,1 0,-4 0 Z
+            M62.5,74.5 a2,2 0,1 0,4 0 a2,2 0,1 0,-4 0 Z" />
+</vector>

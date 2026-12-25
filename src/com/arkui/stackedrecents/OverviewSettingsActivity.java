@@ -2,9 +2,8 @@
  * Stacked Recents for Pixel Launcher - module settings screen.
  * SPDX-License-Identifier: Apache-2.0
  *
- * The launcher icon opens this activity (the module has no launcher icon of its own; it is the
- * module's main entry point). All values are written to ModuleSettings (a file in the module's
- * private storage) and served to the launcher hooks through OverviewContentProvider, so no
+ * The launcher icon opens this activity. ModuleSettings saves values in the module's
+ * private storage and OverviewContentProvider shares them with the launcher hooks, so no
  * WRITE_SETTINGS permission is needed. Settings.System keys remain as a read fallback for the
  * old adb path.
  *
