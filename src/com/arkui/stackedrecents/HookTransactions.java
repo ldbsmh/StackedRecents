@@ -88,6 +88,32 @@ final class HookTransactions {
         return hooks;
     }
 
+    /**
+     * Hook every declared constructor of a class inside the current transaction.
+     * For targets whose constructor signature varies between builds (no no-arg
+     * constructor to find exactly), this discovers instances regardless of which
+     * constructor a subclass chains to.
+     */
+    static Set<XC_MethodHook.Unhook> hookAllConstructors(Class<?> clazz,
+            XC_MethodHook callback) {
+        Transaction transaction = requireTransaction(clazz.getName() + "#<init>");
+        Set<XC_MethodHook.Unhook> hooks = XposedBridge.hookAllConstructors(clazz, callback);
+        if (hooks == null || hooks.isEmpty()) {
+            // Same empty-set trap as hookAllMethods: report it instead of committing
+            // a transaction that installed nothing.
+            throw new IllegalStateException("hookAllConstructors found no match: "
+                    + clazz.getName());
+        }
+        try {
+            for (XC_MethodHook.Unhook hook : hooks) track(transaction, hook);
+        } catch (Throwable t) {
+            transaction.hooks.removeAll(hooks);
+            for (XC_MethodHook.Unhook hook : hooks) unhookQuietly(hook);
+            throw t;
+        }
+        return hooks;
+    }
+
     static void unhookAllCommitted() {
         synchronized (COMMITTED) {
             for (int i = COMMITTED.size() - 1; i >= 0; i--) {
