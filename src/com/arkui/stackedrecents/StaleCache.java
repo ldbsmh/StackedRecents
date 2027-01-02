@@ -35,7 +35,7 @@ public final class StaleCache<T> {
         long nowMs();
     }
 
-    private final long ttlMs;
+    private volatile long ttlMs;
     private final long failureBackoffMs;
     private final Loader<T> loader;
     private final Executor executor;
@@ -90,6 +90,15 @@ public final class StaleCache<T> {
             maybeRefresh(now);
         }
         return current;
+    }
+
+    /**
+     * Change how long a loaded value stays fresh. LauncherSettings starts with a short TTL
+     * (polling) and stretches it once a push observer is registered, so the settings provider
+     * process is no longer woken just to confirm nothing changed.
+     */
+    public void setTtlMs(long ttlMs) {
+        this.ttlMs = ttlMs;
     }
 
     /** Mark the value stale so the next get() refreshes; the old value stays readable. */
