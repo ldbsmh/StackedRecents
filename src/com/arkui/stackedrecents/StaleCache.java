@@ -45,6 +45,12 @@ public final class StaleCache<T> {
     private volatile long loadedAtMs;
     private volatile long nextAttemptAtMs;
     private volatile int generation;
+    /**
+     * Explicit stale flag for invalidate(). Zeroing loadedAtMs only reads as stale while
+     * the TTL is shorter than the clock's age, which stopped being true once the TTL
+     * stretched to a day for push-based refresh.
+     */
+    private volatile boolean invalidated;
     private final AtomicBoolean refreshing = new AtomicBoolean(false);
 
     public StaleCache(long ttlMs, long failureBackoffMs, Loader<T> loader) {
@@ -86,7 +92,7 @@ public final class StaleCache<T> {
     public T get() {
         T current = value;
         long now = clock.nowMs();
-        if (current == null || now - loadedAtMs >= ttlMs) {
+        if (current == null || invalidated || now - loadedAtMs >= ttlMs) {
             maybeRefresh(now);
         }
         return current;
@@ -104,7 +110,7 @@ public final class StaleCache<T> {
     /** Mark the value stale so the next get() refreshes; the old value stays readable. */
     public void invalidate() {
         generation++;
-        loadedAtMs = 0L;
+        invalidated = true;
         nextAttemptAtMs = 0L;
     }
 
@@ -131,7 +137,10 @@ public final class StaleCache<T> {
                 value = next;
                 // If invalidate() landed while loading, this value may predate the change
                 // that invalidated it: keep it readable but stale so the next get reloads.
-                loadedAtMs = generation == gen ? clock.nowMs() : 0L;
+                if (generation == gen) {
+                    loadedAtMs = clock.nowMs();
+                    invalidated = false;
+                }
                 nextAttemptAtMs = 0L;
             } else {
                 nextAttemptAtMs = clock.nowMs() + failureBackoffMs;
