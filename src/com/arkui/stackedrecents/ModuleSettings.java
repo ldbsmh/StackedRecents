@@ -139,6 +139,14 @@ public final class ModuleSettings {
                 // Same-directory rename should not fail; if it does, keep the old file intact
                 // rather than truncating it.
                 tmp.delete();
+                return;
+            }
+            // Push the change to the launcher process, which observes the provider URI and
+            // refreshes its snapshot once. Without this it had to poll the provider every
+            // 500 ms, cold-starting this process on nearly every overview interaction.
+            try {
+                ctx.getContentResolver().notifyChange(OverviewContentProvider.URI, null);
+            } catch (Throwable ignored) {
             }
         } catch (Throwable ignored) {
             if (tmp != null) {

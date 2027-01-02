@@ -113,6 +113,21 @@ public final class StaleCacheTest {
         ok("broken executor: get returns null, no throw", broken.get() == null);
         ok("broken executor: backoff prevents immediate retry", broken.get() == null);
 
+        // Stretching the TTL (push observer registered) stops the periodic refresh that
+        // used to wake the settings provider process; invalidate() still forces one.
+        StaleCache<String> push = new StaleCache<>(500L, 1000L, () -> "p1", executor, clock);
+        ok("push cache cold get null", push.get() == null);
+        executor.drain();
+        ok("push cache loaded", "p1".equals(push.get()));
+        push.setTtlMs(86_400_000L);
+        now.addAndGet(3_600_000L);
+        ok("long TTL: an hour later still fresh, no refresh queued",
+                "p1".equals(push.get()) && executor.queue.isEmpty());
+        push.invalidate();
+        ok("long TTL: invalidate still queues a refresh",
+                "p1".equals(push.get()) && executor.queue.size() == 1);
+        executor.drain();
+
         System.out.println("StaleCacheTest: " + checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
     }
